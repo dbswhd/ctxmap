@@ -63,7 +63,10 @@ def test_working_tree_survives_a_tight_budget(indexed):
     write(repo, "app/core.py", "def parse(text):\n    return text\n")
     store.update(repo, conn)
     payload = query.map_payload(repo, conn, check, check)
-    tight = render.fit(payload, 90)
+    # The header carries the absolute tmp path (long on macOS), so size the budget from it.
+    header = render.count_tokens(f"{payload['title']}\n{payload['subtitle']}\n")
+    tight = render.fit(payload, header + 40)
+    assert tight["trimmed"]  # still tight: something below the working tree was cut
     assert "## Working tree" in tight["text"]
     assert "app/core.py" in tight["text"]
 

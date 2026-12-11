@@ -147,7 +147,7 @@ def test_direct_test_comes_first(find_ctx):
 
 def test_find_shows_source_and_call_site(find_ctx):
     repo, conn, check = find_ctx
-    text = _text(repo, conn, check, "normalize(text)")["text"]
+    text = _text(repo, conn, check, r"normalize\(text\)")["text"]  # a regex: bare parens would be a group
     assert "## parse" in text
     assert "def parse(text):" in text
     assert "## Callers of parse" in text
