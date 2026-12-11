@@ -207,14 +207,18 @@ The shell column is one `rg` plus the definition file and its three nearest call
 }
 ```
 
-`initialize`, `tools/list` and `tools/call` are the only methods implemented, which is enough for Claude Desktop, Cursor and other stdio clients. The `initialize` response carries a short `instructions` paragraph, because that is where an agent reads what to use instead of `grep -A` and `sed -n`.
+`initialize`, `tools/list` and `tools/call` are the only methods implemented, which is enough for Claude Desktop, Cursor and other stdio clients. The `initialize` response carries a short `instructions` paragraph, because that is where an agent decides what to reach for: which questions belong to ctxmap, which ones `rg` and `Read` already answer, and that a body ctxmap returned once should not be opened again.
 
 If you use the CLI without MCP, the same hint works in `CLAUDE.md`, `AGENTS.md` or `GEMINI.md`:
 
 ```md
-In a repository with .py / .js / .ts / .tsx files, use `ctxmap map` → `ctxmap focus <symbol|file>` → `ctxmap find <regex>`
-before `grep -A` or `sed -n` when you need the structure or only part of a file. With the MCP server attached, the same work is
-`ctxmap_map`, `ctxmap_focus` and `ctxmap_find`; they return callers, tests and downstream too, so do not read whole files.
+Use `ctxmap` when the answer spans files — changing, debugging or tracing a `.py`/`.js`/`.ts`/`.tsx` symbol together
+with its callers, tests or downstream: `ctxmap map` → `ctxmap focus <symbol|file>` → `ctxmap find <regex>`. With the MCP
+server attached the same work is `ctxmap_map`, `ctxmap_focus`, `ctxmap_find`.
+Keep `rg` and `Read` for the smaller jobs: `rg` to locate plain text, docs or a path, `Read` or `sed -n` for one small
+file or a single function whose place you already know.
+Never read a body twice: what `ctxmap_focus` or `ctxmap_find` already returned is read, so do not reopen it with `Read`,
+`sed` or `grep`.
 ```
 
 ## The viewer
@@ -244,7 +248,7 @@ The graph takes hub symbols and files you are editing as seeds, then grows to 18
 ## Development
 
 ```bash
-.venv/bin/python -m pytest tests -q          # 100 tests
+.venv/bin/python -m pytest tests -q          # 110 tests
 .venv/bin/python bench.py .                  # the numbers above
 python samples/make_samples.py               # regenerate samples/ from a throwaway demo project
 python docs/make_preview.py --root .         # regenerate the two images above
@@ -265,7 +269,7 @@ ctxmap/
   ctxmap/mcp_server.py    MCP over stdio
   ctxmap/ui.py            read-only HTTP viewer
   ctxmap/ui_static/       viewer assets, packaged with the module
-  tests/                  pytest, 100 tests
+  tests/                  pytest, 110 tests
   samples/                real output from a demo project, plus the script that makes it
   docs/                   preview images and the script that draws them
   bench.py                measurement script

@@ -227,15 +227,17 @@ root /tmp/ctxmap-demo/tiny-service · HEAD ebf8121 feat: report formatting
 
 `initialize` / `tools/list` / `tools/call`만 구현한 경량 stdio 서버다. 노출 도구는 `ctxmap_map`(root, budget), `ctxmap_focus`(target, root, budget), `ctxmap_find`(pattern, root, budget). Claude Desktop·Cursor 등의 stdio 설정에 위 블록을 넣으면 된다. 프로토콜 버전은 `2024-11-05`다.
 
-`initialize` 응답에는 `instructions`가 함께 실린다(한 문단, 약 140토큰). 에이전트가 도구를 고르기 전에 읽는 자리라, "grep·sed 대신 ctxmap부터", 어떤 확장자를 인덱싱하는지, 나머지 언어는 직접 읽으라는 것까지 여기에 적어 둔다.
+`initialize` 응답에는 `instructions`가 함께 실린다(한 문단, 약 150토큰). 에이전트가 도구를 고르기 전에 읽는 자리라, 어떤 일이 ctxmap 몫인지(여러 파일에 걸친 심볼 추적·수정과 호출자·테스트·다운스트림), 어떤 일은 `rg`·`Read`로 끝나는지, ctxmap이 이미 준 본문을 다시 읽지 말라는 것까지 여기에 적어 둔다.
 
 ### 에이전트에 심어 두기
 
-MCP를 붙이지 않고 CLI만 쓰는 에이전트라면 `CLAUDE.md`·`AGENTS.md`·`GEMINI.md` 같은 지침 파일에 아래 두 줄을 그대로 넣으면 된다. `.py`/`.js`/`.ts`/`.tsx`가 섞인 저장소에도 같이 통한다.
+MCP를 붙이지 않고 CLI만 쓰는 에이전트라면 `CLAUDE.md`·`AGENTS.md`·`GEMINI.md` 같은 지침 파일에 아래 블록을 그대로 넣으면 된다. `.py`/`.js`/`.ts`/`.tsx`가 섞인 저장소에도 같이 통한다.
 
 ```md
-`.py`/`.js`/`.ts`/`.tsx`가 섞인 저장소에서 구조를 파악하거나 일부만 읽어야 할 때는 `grep -A`·`sed -n`보다 `ctxmap map` → `ctxmap focus <심볼|파일>` → `ctxmap find <정규식>` 순서를 먼저 쓴다.
-MCP 서버를 붙였다면 같은 일을 `ctxmap_map`·`ctxmap_focus`·`ctxmap_find` 도구로 하고, 호출자·테스트·다운스트림이 함께 오니 파일 전체를 읽지 않는다.
+`.py`/`.js`/`.ts`/`.tsx` 심볼을 고치거나, 디버깅하려거나, 그 호출자·테스트·다운스트림까지 여러 파일에 걸쳐 봐야 할 때 `ctxmap`을 쓴다.
+`ctxmap map` → `ctxmap focus <심볼|파일>` → `ctxmap find <정규식>` 순서이고, MCP 서버를 붙였다면 같은 일을 `ctxmap_map`·`ctxmap_focus`·`ctxmap_find`로 한다.
+그보다 작은 일은 `rg`·`Read`로 끝낸다. 단순 문자열·문서·경로의 위치만 찾을 때는 `rg`, 위치를 이미 아는 작은 파일 하나나 함수 하나만 읽을 때는 `Read`·`sed -n`을 직접 쓴다.
+이미 받은 본문은 다시 읽지 않는다. `ctxmap_focus`나 `ctxmap_find`가 준 심볼 본문을 `Read`·`sed`·`grep`으로 또 열지 않는다.
 ```
 
 ## `ui` — 색인을 브라우저에서
@@ -389,7 +391,7 @@ source(대상 본문)  >  callers/callees(깊이 1, 실제 스니펫)  >  tests 
 ## 개발
 
 ```bash
-.venv/bin/python -m pytest tests -q          # 100개
+.venv/bin/python -m pytest tests -q          # 110개
 .venv/bin/python bench.py .                  # 위 실측 수치
 python samples/make_samples.py               # samples/ 재생성
 python docs/make_preview.py --root .         # 미리보기 이미지 2장 재생성
@@ -412,7 +414,7 @@ ctxmap/
   ctxmap/mcp_server.py    stdio JSON-RPC MCP 서버 (map/focus/find) + `instructions`
   ctxmap/ui.py            `ctxmap ui`: 읽기 전용 HTTP 뷰어(색인 펼치기·노드 고르기)
   ctxmap/ui_static/       뷰어 정적 자산 ctxmap.js·ctxmap.css (패키지에 포함)
-  tests/                  pytest 100개 (증분·tests 엣지·예산·추출·MCP·find·백엔드·미추적·작업트리·downstream 본문·유틸 필터·사용 기록·UI)
+  tests/                  pytest 110개 (증분·tests 엣지·예산·추출·MCP·find·백엔드·미추적·작업트리·downstream 본문·유틸 필터·사용 기록·UI)
   bench.py                실측 스크립트
   samples/                데모 프로젝트에서 뽑은 실제 출력 3개 + 재생성 스크립트
   docs/                   미리보기 이미지 2장 + 재생성 스크립트
