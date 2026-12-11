@@ -64,7 +64,7 @@ Extras: `tokens` adds tiktoken, `rg` puts a ripgrep binary inside the virtualenv
 ```bash
 ctxmap map   --root ~/src/my-project                       # orientation, 1,200 tokens
 ctxmap focus handle_payload --root ~/src/my-project        # one symbol, 1,800 tokens
-ctxmap focus tiny_service/app.py --root ~/src/my-project   # a file: outline + key bodies
+ctxmap focus tiny_service/app.py --root ~/src/my-project   # a file: the file, or its key bodies when long
 ctxmap find  "(TODO|FIXME)" --root ~/src/my-project        # search, grouped per symbol
 ctxmap serve --root ~/src/my-project                       # MCP server on stdio
 ctxmap ui    --root ~/src/my-project                       # graph viewer at :8765

@@ -65,7 +65,7 @@ python3 -m venv .venv                  # 또는 uv venv .venv
 ```bash
 ctxmap map   --root ~/src/my-project                       # 지도, 1,200 토큰
 ctxmap focus handle_payload --root ~/src/my-project        # 심볼 하나, 1,800 토큰
-ctxmap focus tiny_service/app.py --root ~/src/my-project   # 파일: 아웃라인 + 핵심 본문
+ctxmap focus tiny_service/app.py --root ~/src/my-project   # 파일: 파일 전체(짧으면) 또는 핵심 본문
 ctxmap find  "(TODO|FIXME)" --root ~/src/my-project        # 검색, 심볼 단위로 묶어서
 ctxmap serve --root ~/src/my-project                       # MCP 서버 (stdio)
 ctxmap ui    --root ~/src/my-project                       # :8765 에서 그래프 뷰어
