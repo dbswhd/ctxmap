@@ -11,6 +11,7 @@ def test_mcp_initialize_and_tools_list():
     init = mcp_server._handle({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
     assert init["result"]["protocolVersion"]
     assert "tools" in init["result"]["capabilities"]
+    assert "ctxmap_focus" in init["result"]["instructions"]
     listed = mcp_server._handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
     names = {t["name"] for t in listed["result"]["tools"]}
     assert names == {"ctxmap_map", "ctxmap_focus", "ctxmap_find"}

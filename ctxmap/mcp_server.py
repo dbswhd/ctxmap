@@ -12,6 +12,15 @@ from pathlib import Path
 from . import cli
 
 PROTOCOL_VERSION = "2024-11-05"
+INSTRUCTIONS = (
+    "Use ctxmap instead of grep/sed/cat for Python, JavaScript and TypeScript files "
+    "(.py .pyi .js .jsx .mjs .cjs .ts .tsx), including the Python/JS part of a mixed-language repo. "
+    "Pass the git repository root as `root`. "
+    "Listing a file's defs/classes (grep '^def', grep -n 'class '): ctxmap_map. "
+    "Reading one function or file with its callers and tests (grep -A60 'def x', sed -n a,bp file.py): ctxmap_focus. "
+    "Finding where a name or pattern is used before an edit: ctxmap_find. "
+    "Other languages (Swift, Go, ...) are not indexed: read those directly."
+)
 
 TOOLS = [
     {
@@ -77,6 +86,8 @@ def _handle(req: dict) -> dict | None:
             "protocolVersion": PROTOCOL_VERSION,
             "capabilities": {"tools": {}},
             "serverInfo": {"name": "ctxmap", "version": "0.1.0"},
+            # Hosts that defer MCP tools show only bare names; this text is what makes an agent pick them.
+            "instructions": INSTRUCTIONS,
         }
     elif method in ("notifications/initialized", "initialized"):
         return None
