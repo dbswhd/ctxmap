@@ -1,5 +1,5 @@
 [project]
-name = "ctxmap"
+name = "ctxmap-mcp"
 version = "0.1.0"
 description = "Token-budgeted code context packer: incremental SQLite index + map/focus/find/MCP."
 readme = "README.md"
@@ -36,6 +36,7 @@ dependencies = [
 tokens = ["tiktoken>=0.7"]
 rg = ["ripgrep>=14"]          # puts a real `rg` binary on the venv PATH for `ctxmap find`
 dev = ["pytest>=8"]
+docs = ["pillow>=10", "numpy>=1.26"]   # only for docs/make_preview.py
 
 [project.scripts]
 ctxmap = "ctxmap.cli:main"
@@ -51,6 +52,8 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
 packages = ["ctxmap"]
+# Only what package-data names below ships; `ui_static/` holds assets, not a package.
+include-package-data = false
 
 [tool.setuptools.package-data]
 # `ctxmap ui` serves these straight from the installed package.

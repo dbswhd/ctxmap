@@ -4,93 +4,93 @@ def handle(payload, store=None)
 
 ## Source
 ```python
-    9| def handle(payload, store=None):
-   10|     store = store or Store()
-   11|     for key, value in decode_query(payload).items():
-   12|         store.upsert(key, value)
-   13|     return {key: store.get(key) for key in FIELDS}
+ 9| def handle(payload, store=None):
+10|     store = store or Store()
+11|     for key, value in decode_query(payload).items():
+12|         store.upsert(key, value)
+13|     return {key: store.get(key) for key in FIELDS}
 ```
 
 ## Callers (1)
 ### report  tiny_service/reports.py:8 (call site)
 ```
-    5| 
-    6| 
-    7| def report(payload):
-    8|     return format_report(handle(payload))
+ 5| 
+ 6| 
+ 7| def report(payload):
+ 8|     return format_report(handle(payload))
 ```
 
 ## Callees (5 by name, same-file first)
 ### Store  tiny_service/store.py:4-13 (definition head)
 ```
-    3| 
-    4| class Store:
-    5|     def __init__(self):
-    6|         self._items = {}
-    7| 
-    8|     def upsert(self, key, value):
-    9|         self._items[key] = value
+ 3| 
+ 4| class Store:
+ 5|     def __init__(self):
+ 6|         self._items = {}
+ 7| 
+ 8|     def upsert(self, key, value):
+ 9|         self._items[key] = value
 ```
 ### decode_query  tiny_service/pairs.py:12-13 (definition head)
 ```
-   11| 
-   12| def decode_query(text):
-   13|     return dict(decode_pair(part) for part in text.split("&") if part)
-   14| 
-   15| 
-   16| def decode_pair(part):
-   17|     key, _, value = part.partition("=")
+11| 
+12| def decode_query(text):
+13|     return dict(decode_pair(part) for part in text.split("&") if part)
+14| 
+15| 
+16| def decode_pair(part):
+17|     key, _, value = part.partition("=")
 ```
 ### Store.upsert  tiny_service/store.py:8-10 (definition head)
 ```
-    7| 
-    8|     def upsert(self, key, value):
-    9|         self._items[key] = value
-   10|         return value
-   11| 
-   12|     def get(self, key):
-   13|         return self._items.get(key)
+ 7| 
+ 8|     def upsert(self, key, value):
+ 9|         self._items[key] = value
+10|         return value
+11| 
+12|     def get(self, key):
+13|         return self._items.get(key)
 ```
 ### Store.get  tiny_service/store.py:12-13 (definition head)
 ```
-   11| 
-   12|     def get(self, key):
-   13|         return self._items.get(key)
+11| 
+12|     def get(self, key):
+13|         return self._items.get(key)
 ```
   also called (name-level, not expanded): items
 
 ## Tests (3 · 1-hop 2 · 3-hop 1)
 ### test_handle_stores_every_pair  tests/test_service.py:4-5
 ```
-    4| def test_handle_stores_every_pair():
-    5|     assert handle("name=a&count=2") == {"name": "a", "count": "2"}
+ 4| def test_handle_stores_every_pair():
+ 5|     assert handle("name=a&count=2") == {"name": "a", "count": "2"}
 ```
 ### test_handle_fills_missing_fields  tests/test_service.py:8-9
 ```
-    8| def test_handle_fills_missing_fields():
-    9|     assert handle("count=7") == {"name": None, "count": "7"}
+ 8| def test_handle_fills_missing_fields():
+ 9|     assert handle("count=7") == {"name": None, "count": "7"}
 ```
 ### test_run_reads_a_payload_file  tests/test_app.py:4-7  [via run]
 ```
-    4| def test_run_reads_a_payload_file(tmp_path):
-    5|     path = tmp_path / "payload.txt"
-    6|     path.write_text("name=a&count=2", encoding="utf-8")
-    7|     assert run(str(path)) == "name: a\ncount: 2"
+ 4| def test_run_reads_a_payload_file(tmp_path):
+ 5|     path = tmp_path / "payload.txt"
+ 6|     path.write_text("name=a&count=2", encoding="utf-8")
+ 7|     assert run(str(path)) == "name: a\ncount: 2"
 ```
 
 ## Recent changes
-  e67d720 2026-12-11 init: tiny key=value service
+  03e314a 2026-12-11 init: tiny key=value service
 
 ## Depth 2 (names + 1 second-hop body)
   report ← run (tiny_service/app.py:8)
   decode_query → decode_pair
     ### decode_pair  tiny_service/pairs.py:16-18
     ```python
-       16| def decode_pair(part):
-       17|     key, _, value = part.partition("=")
-       18|     return key, value
+    16| def decode_pair(part):
+    17|     key, _, value = part.partition("=")
+    18|     return key, value
     ```
 
-[index] incremental check 3.0ms · changed 0 · indexed 14 files / 26 symbols / 70 edges
+[index] 2.1ms · changed 0 · 14 files / 26 symbols / 70 edges
 
-[tokens ~850 / 1,800 · tiktoken:cl100k_base]
+[tokens ~792 / 1,800 · tiktoken:cl100k_base]

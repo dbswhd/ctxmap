@@ -13,12 +13,13 @@ from . import cli
 
 PROTOCOL_VERSION = "2024-11-05"
 INSTRUCTIONS = (
-    "Use ctxmap instead of grep/sed/cat for Python, JavaScript and TypeScript files "
-    "(.py .pyi .js .jsx .mjs .cjs .ts .tsx), including the Python/JS part of a mixed-language repo. "
-    "Pass the git repository root as `root`. "
-    "Listing a file's defs/classes (grep '^def', grep -n 'class '): ctxmap_map. "
-    "Reading one function or file with its callers and tests (grep -A60 'def x', sed -n a,bp file.py): ctxmap_focus. "
-    "Finding where a name or pattern is used before an edit: ctxmap_find. "
+    "Use ctxmap when the answer spans files: changing, debugging or tracing a .py/.js/.ts/.tsx symbol "
+    "with its callers, tests or downstream. Pass the repo root as `root`; "
+    "ctxmap_map -> ctxmap_focus -> ctxmap_find. "
+    "Keep rg/Read for the smaller jobs: rg to locate plain text, docs or a path, "
+    "Read or sed -n for one small file or single function whose place you already know. "
+    "Never re-read what ctxmap returned: a body from ctxmap_focus or ctxmap_find is already read, "
+    "so do not open it again with Read, sed or grep. "
     "Other languages (Swift, Go, ...) are not indexed: read those directly."
 )
 
