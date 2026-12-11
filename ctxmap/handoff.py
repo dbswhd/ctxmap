@@ -26,6 +26,11 @@ Three readers share one note:
 Nothing here may break a query or a hook: no note, no git, no transcript, a rewritten
 baseline commit, a broken JSON line or a garbled payload all end in one short line
 (or silence) rather than an exception.
+
+`hook stop` also answers a question the note does not: when the session's context is
+already past `CTXMAP_CONTEXT_WARN` (150k by default), one line says so and points at
+`/clear` and this note — shown through Claude Code's `systemMessage`, which reaches
+the person without blocking the stop.
 """
 from __future__ import annotations
 
@@ -961,18 +966,78 @@ def _root_from(data: dict, fallback: str = "") -> Path:
     return Path(top) if top else cand
 
 
-def _hook_print(agent: str, event: str, text: str) -> None:
+def _is_precompact(data: dict) -> bool:
+    """Was this `hook stop` call actually `PreCompact`?  Then the cut is already under
+    way, and "open a new session" would arrive in the middle of it."""
+    name = data.get("hook_event_name") or data.get("hookEventName") or ""
+    return str(name).strip().lower() == "precompact"
+
+
+def _k(tokens: int) -> str:
+    """150_000 -> `150k`, 164_200 -> `164k`, 1_200_000 -> `1.2M`."""
+    if tokens >= 1_000_000:
+        return f"{tokens / 1_000_000:.1f}M".replace(".0M", "M")
+    if tokens >= 1_000:
+        return f"{round(tokens / 1_000)}k"
+    return str(tokens)
+
+
+def context_alert(agent: str, data: dict, root: Path) -> str:
+    """One line when this session's context is already past `CTXMAP_CONTEXT_WARN`.
+
+    The number is what the newest main-chain request sent back to the model (see
+    `usage.latest_context`); a subagent's turns do not count, they only share the
+    window.  Nothing measurable - no transcript path, a log that ends in garbage, a
+    payload with no usage - means silence, never an error: this runs inside a hook.
+
+    Only Claude Code gets a line, because only it has an output that reaches the
+    person without keeping the turn alive (see `_hook_print`).  Antigravity's `Stop`
+    reply is `decision`/`reason` and nothing else, where the message the person can
+    see comes with `"continue"` - a hook that keeps the agent working every turn.
+    """
+    if agent != "claude" or _is_precompact(data):
+        return ""
+    limit = usage.warn_limit()
+    if limit <= 0:
+        return ""
+    path = transcript_of(data) or guess_transcript(root)
+    if not path:
+        return ""
+    tokens = usage.latest_context(tail_lines(path, 200))
+    if tokens < limit:
+        return ""
+    return (
+        f"ctxmap: context {_k(tokens)} (>{_k(limit)}) — "
+        f"/clear로 새 세션을 열면 {NOTE}에서 이어집니다"
+    )
+
+
+def _hook_print(agent: str, event: str, text: str, alert: str = "") -> None:
     """Each agent reads a different thing: Antigravity only parses JSON on stdout and
     treats a missing `{}` on Stop as a failure; Claude takes plain text into the
-    session; Codex ignores stdout entirely, so it gets none."""
+    session; Codex ignores stdout entirely, so it gets none.
+
+    The context line is a warning, not a decision, and Claude Code's `systemMessage`
+    is the output that does both: shown to the person, turn still ends.  A `decision`
+    or `hookSpecificOutput.additionalContext` would send Claude back to work instead,
+    and plain stdout or stderr of an exit-0 hook reaches nobody ("Claude never sees
+    stderr from a hook that exits 0").  The two universal fields beside it are the
+    documented defaults, written out because a bare `{"systemMessage": …}` from a Stop
+    hook has been reported to flash and disappear before it can be read
+    (anthropics/claude-code#50542), while the full shape persists.
+    """
     if agent == "antigravity":
         if event == "session-start":
             steps = [{"systemMessage": {"systemMessage": text}}] if text.strip() else []
             print(json.dumps({"injectSteps": steps}, ensure_ascii=False))
         else:
             print("{}")  # never {"decision": "continue"}: that loops the agent
-    elif agent == "claude" and event == "session-start" and text:
-        print(text, end="")
+    elif agent == "claude":
+        if event == "session-start" and text:
+            print(text, end="")
+        elif alert:
+            print(json.dumps({"continue": True, "suppressOutput": False, "systemMessage": alert},
+                             ensure_ascii=False))
 
 
 def hook(event: str, agent: str = "claude", rest: list[str] | None = None, root: str = "") -> int:
@@ -983,11 +1048,13 @@ def hook(event: str, agent: str = "claude", rest: list[str] | None = None, root:
         where = _root_from(data, root)
         usage.note_session(where, agent, data)
         wrote = ""
+        alert = ""
         if event == "session-start":
             wrote = brief(payload(where))
         elif not (agent == "antigravity" and data.get("fullyIdle") is False):
             write_auto(where, transcript_of(data), data, save=True)
-        _hook_print(agent, event, wrote)
+            alert = context_alert(agent, data, where)
+        _hook_print(agent, event, wrote, alert)
     except Exception:  # noqa: BLE001 - a hook never fails, never traces back
         pass
     return 0

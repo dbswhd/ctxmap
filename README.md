@@ -34,7 +34,7 @@ An agent asked "where is `focus_payload` built, and what calls it?" does roughly
 - **`ui`** — the pack the agent gets, in the browser: pick a symbol on the call graph and see its focus pack, token by token.
 - **`stats` / `usage`** — index counters plus how many tokens and milliseconds `map`/`focus`/`find` have actually spent, logged to `.ctxmap/usage.jsonl`; `usage --sessions` groups those calls by the agent conversation a hook recorded and adds what Claude Code's own logs say each request's context really was (`--all-repos`, `--since`, `--json`).
 - **`handoff`** — a session that is about to be cut short writes `docs/HANDOFF.md` (goal, done, next step, files, decisions, open questions, prohibitions). The next session reads it back with what changed since: staged, uncommitted, untracked and gone files, plus the one line that matters — is the "next step" the note names already in the tree?
-- **`hook`** — one entry point for Claude Code, Codex and Antigravity (`session-start` prints a two-line brief, `stop` auto-writes the note), so no session ends without a note and none starts blind. `hook install` writes those entries into each tool's global config.
+- **`hook`** — one entry point for Claude Code, Codex and Antigravity (`session-start` prints a two-line brief, `stop` auto-writes the note and — once the transcript's context is past `CTXMAP_CONTEXT_WARN`, 150k by default — says one line through Claude Code's `systemMessage` without blocking the stop), so no session ends without a note and none starts blind. `hook install` writes those entries into each tool's global config.
 
 Parsing is tree-sitter for Python, JavaScript and TypeScript. Token counting uses `tiktoken`'s `cl100k_base` when it is installed, otherwise a heuristic that stays within about 7% on source code.
 
@@ -167,11 +167,22 @@ ctxmap hook stop --agent antigravity             # Antigravity Stop (stdin JSON)
 
 | | payload | `session-start` output | `stop` output |
 | --- | --- | --- | --- |
-| Claude Code | stdin JSON (`session_id`, `cwd`, `transcript_path`) | the brief as plain text | nothing |
+| Claude Code | stdin JSON (`session_id`, `cwd`, `transcript_path`) | the brief as plain text | nothing, or one `{"systemMessage": …}` line past the context limit |
 | Codex | last argv JSON (`thread-id`, `cwd`, `input-messages`, `last-assistant-message`) | — (no session-start event) | nothing |
 | Antigravity | stdin JSON (`conversationId`, `cwd`, `transcriptPath`, `fullyIdle`) | `{"injectSteps":[{"systemMessage":{"systemMessage":"…"}}]}` | `{}`, never `{"decision":"continue"}` |
 
 Every hook exits 0 and swallows its own errors: a failing hook breaks the agent's session. The payload's `cwd` is pulled up to the repository root, so the note lands in one place whichever subdirectory the agent was working in. Antigravity's `Stop` is skipped while `fullyIdle` is false — the session is not over.
+
+### `stop`: one line when the context is already over the line
+
+The note is cheap to end a session with; this is the other half — telling the person it is time. On `stop`, the same transcript tail `--auto` reads is checked for its newest main-chain request (subagent `isSidechain` turns do not count: they share the window without growing the conversation) and `input + cache_creation + cache_read` of that request is compared with `CTXMAP_CONTEXT_WARN` (`150_000` by default, `0` = off):
+
+```
+$ ctxmap hook stop
+{"continue": true, "suppressOutput": false, "systemMessage": "ctxmap: context 164k (>150k) — /clear로 새 세션을 열면 docs/HANDOFF.md에서 이어집니다"}
+```
+
+`systemMessage` is the one Claude Code output that reaches the person without keeping the turn alive: plain stdout and stderr of an exit-0 hook reach nobody ("Claude never sees stderr from a hook that exits 0"), and `decision` or `hookSpecificOutput.additionalContext` send Claude back to work instead of ending the turn. Under the limit the hook prints nothing at all, the same as before; under `PreCompact` it stays silent too, because the cut is already under way; and a missing path, a broken JSON line or a payload without usage is 0 tokens, not an error. Antigravity stays `{}` — its `Stop` reply has only `decision`/`reason`, where the text a person sees comes with `"continue"`, a hook that keeps the agent working every turn.
 
 Hooks also record which conversation a run belongs to, in `.ctxmap/session` (`{id, agent, started}`). `usage.record()` adds `session` and `agent` to each line when that file exists and omits both when it does not, so older logs still read; `ctxmap usage` prints one line for the newest session and `--sessions` prints one per session with calls, token sum and time range.
 
