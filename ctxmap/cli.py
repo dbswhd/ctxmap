@@ -185,6 +185,76 @@ def _session_rows(report: dict, current: str, detail: bool) -> list[str]:
     return out
 
 
+def _big(n: int) -> str:
+    """Token counts as a person reads them: `1.2M`, `61k`, `940`."""
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.1f}M"
+    if n >= 10_000:
+        return f"{n / 1000:.0f}k"
+    return f"{n:,}"
+
+
+def _claude_rows(report: dict) -> list[str]:
+    """The `claude` block: what the agent's own logs say the context really cost.
+
+    `usage.jsonl` counts what ctxmap handed over; only this half says whether those
+    handovers landed in a conversation already carrying 200k tokens.
+    """
+    if not report.get("available"):
+        return [
+            f"claude      {report['dir']} not found - Claude Code keeps its session logs there"
+            f" (--claude-dir or {usage.CLAUDE_ENV})"
+        ]
+    if not report["sessions"]:
+        where = report["dir"] if report["scope"] == "all" else f"{report['dir']}/{report['scope']}"
+        hint = "" if report["scope"] == "all" else " - try --all-repos"
+        since = f" since {report['since']}" if report.get("since") else ""
+        return [f"claude      0 sessions in {where}{since}{hint}"]
+
+    sessions = report["sessions"]
+    since = f" · since {report['since']}" if report.get("since") else ""
+    out = [
+        f"claude      {sessions:,} session{'s' if sessions != 1 else ''} · {report['requests']:,} requests"
+        f" · avg {report['avg_context']:,} tok/request (median {report['median_context']:,}){since}"
+    ]
+    if report["sidechain_requests"]:
+        side = report["sidechain_requests"]
+        out.append(
+            f"claude      subagent {side:,} request{'s' if side != 1 else ''}"
+            f" · {_big(report['sidechain_context'])} tok - outside the buckets below"
+        )
+    out.append(
+        f"claude      over 150k  {report['over']:,} requests ({report['over_requests_pct']:.1f}%)"
+        f" · {report['over_context_pct']:.1f}% of {_big(report['context'])} context tokens"
+    )
+    for index, bucket in enumerate(report["buckets"]):
+        lead = "claude ctx " if index == 0 else "           "
+        out.append(
+            f"{lead} {bucket['label']:>9}  {bucket['requests']:>5,} ({bucket['requests_pct']:>5.1f}%)"
+            f" · {_big(bucket['context']):>7} tok"
+        )
+    if report["scope"] == "all" and len(report["projects"]) > 1:
+        out.append(f"claude repo  {len(report['projects'])} projects, by context")
+        for project in report["projects"][:5]:
+            count = project["sessions"]
+            out.append(
+                f"  {project['name'][-34:]:<34}{count:>3} session{'s' if count != 1 else ' '}"
+                f" · {project['requests']:>4} req · avg {project['avg_context']:>7,} tok"
+            )
+        if len(report["projects"]) > 5:
+            out.append(f"  ... {len(report['projects']) - 5} more")
+    latest = report.get("latest")
+    if latest:
+        out.append(
+            f"claude last {latest['start'][:16]} · {latest['id'][:12]}"
+            f" · {latest['requests']} req · avg {latest['avg_context']:,} tok"
+        )
+    unread = report.get("files_total", 0) - report.get("files", 0)
+    if unread > 0:
+        out.append(f"claude      {unread:,} older log files not read (newest {report['files']:,} first)")
+    return out
+
+
 def cmd_usage(args) -> int:
     root_path = Path(args.root).resolve()
     rows = usage.read(root_path)
@@ -192,11 +262,25 @@ def cmd_usage(args) -> int:
     if args.current and not current:
         print("ctxmap usage: no session recorded in .ctxmap/session - hooks are not writing one", file=sys.stderr)
     report = usage.sessions(rows, current if args.current else "")
+    want_claude = bool(args.sessions or args.all_repos or args.since or args.claude_dir)
+    claude = None
+    if want_claude:
+        claude = usage.claude_usage(
+            root_path,
+            claude_dir_override=args.claude_dir,
+            all_repos=args.all_repos,
+            since=args.since,
+        )
     if args.json:
-        print(json.dumps({"usage": usage.summary(rows), "sessions": report}, ensure_ascii=False, indent=2))
+        payload = {"usage": usage.summary(rows), "sessions": report}
+        if claude is not None:
+            payload["claude"] = claude
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 0
     lines = _usage_rows(root_path)
     lines.extend(_session_rows(report, current if args.current else "", args.sessions))
+    if claude is not None:
+        lines.extend(_claude_rows(claude))
     print("\n".join(lines))
     return 0
 
@@ -332,6 +416,12 @@ def build_parser() -> argparse.ArgumentParser:
     us.add_argument("--json", action="store_true", help="machine-readable output")
     us.add_argument("--sessions", action="store_true", help="one line per session, not just the latest")
     us.add_argument("--current", action="store_true", help="only the session in .ctxmap/session")
+    us.add_argument("--all-repos", action="store_true",
+                    help="aggregate every Claude project's logs, not just this repository's")
+    us.add_argument("--since", default="",
+                    help="with --sessions: only Claude sessions that started on or after YYYY-MM-DD")
+    us.add_argument("--claude-dir", default="",
+                    help="Claude Code projects directory (default ~/.claude/projects, else CTXMAP_CLAUDE_PROJECTS)")
     us.set_defaults(func=cmd_usage)
 
     h = sub.add_parser("handoff", help="session handoff note (docs/HANDOFF.md): read, --set, --auto, --brief, --check")

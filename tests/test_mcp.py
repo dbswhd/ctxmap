@@ -4,7 +4,7 @@ import subprocess
 
 from conftest import write
 
-from ctxmap import mcp_server, query, render, store
+from ctxmap import handoff, mcp_server, query, render, store
 
 
 def test_mcp_initialize_and_tools_list():
@@ -14,7 +14,7 @@ def test_mcp_initialize_and_tools_list():
     assert "ctxmap_focus" in init["result"]["instructions"]
     listed = mcp_server._handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
     names = {t["name"] for t in listed["result"]["tools"]}
-    assert names == {"ctxmap_map", "ctxmap_focus", "ctxmap_find"}
+    assert names == {"ctxmap_map", "ctxmap_focus", "ctxmap_find", "handoff_read", "handoff_write"}
     assert mcp_server._handle({"jsonrpc": "2.0", "id": 3, "method": "nope"})["error"]["code"] == -32601
 
 
@@ -24,11 +24,11 @@ def test_mcp_initialize_carries_instructions():
     text = init["result"]["instructions"]
     assert "Use Read first for a single config or document." in text
     assert isinstance(text, str) and text.strip()
-    for tool in ("ctxmap_map", "ctxmap_focus", "ctxmap_find"):
+    for tool in ("ctxmap_map", "ctxmap_focus", "ctxmap_find", "handoff_read", "handoff_write"):
         assert tool in text
     assert "grep" in text and "sed" in text  # says what to reach for instead
     assert "rg" in text and "re-read" in text  # and where ctxmap itself stays out of the way
-    assert len(text) <= 700, "it ships on every initialize - keep it to a few sentences"
+    assert len(text) <= 820, "it ships on every initialize - keep it to a few sentences"
 
 
 def test_mcp_tools_call_returns_text(indexed):
@@ -57,6 +57,72 @@ def test_mcp_find_tool_returns_symbol_pack(indexed):
     assert "# ctxmap find" in text
     assert "def normalize" in text
     assert res["result"]["isError"] is False
+
+
+# --------------------------------------------------------------------------- #
+# handoff_read / handoff_write: the note, from inside an MCP client
+# --------------------------------------------------------------------------- #
+def test_mcp_handoff_read_without_a_note_is_one_line(repo):
+    res = mcp_server._call("handoff_read", {"root": str(repo)})
+    text = res["content"][0]["text"]
+    assert res["isError"] is False
+    assert text.startswith("ctxmap handoff: no docs/HANDOFF.md")
+    assert "\n" not in text
+
+
+def test_mcp_handoff_write_then_read_reports_drift(repo):
+    wrote = mcp_server._call("handoff_write", {
+        "root": str(repo),
+        "goal": "MCP handoff 툴 두 개",
+        "next_step": "app/core.py에 summarize 추가",
+        "files": ["app/core.py"],
+        "decided": "노트는 docs/HANDOFF.md에 둔다",
+    })
+    assert wrote["isError"] is False
+    assert "wrote docs/HANDOFF.md" in wrote["content"][0]["text"]
+    note = (repo / "docs" / "HANDOFF.md").read_text(encoding="utf-8")
+    assert "## 목표" in note and "## 정한 것" in note and "app/core.py" in note
+
+    fresh = mcp_server._call("handoff_read", {"root": str(repo)})["content"][0]["text"]
+    assert "nothing changed" in fresh
+    assert 'next step "app/core.py에 summarize 추가"' in fresh
+
+    write(repo, "app/core.py", "def parse(text):\n    return text.strip().lower()\n")
+    stale = mcp_server._call("handoff_read", {"root": str(repo)})["content"][0]["text"]
+    assert "[stale] 1 changed since" in stale
+    assert "app/core.py" in stale
+
+
+def test_mcp_handoff_write_keeps_the_sections_it_was_not_given(repo):
+    mcp_server._call("handoff_write", {
+        "root": str(repo), "goal": "목표 하나", "next_step": "다음 한 수 하나", "forbid": "main에 직접 커밋",
+    })
+    mcp_server._call("handoff_write", {
+        "root": str(repo), "decided": "둘째 결정", "goal": "", "next_step": "", "files": [],
+    })
+    sections = handoff.parse_note((repo / "docs" / "HANDOFF.md").read_text(encoding="utf-8"))["sections"]
+    assert sections["goal"] == "목표 하나"
+    assert sections["next"] == "다음 한 수 하나"
+    assert sections["never"] == "main에 직접 커밋"
+    assert sections["decided"] == "둘째 결정"
+
+
+def test_mcp_handoff_write_fills_the_file_list_from_git_when_omitted(repo):
+    write(repo, "app/new.py", "def added():\n    return 1\n")
+    res = mcp_server._call("handoff_write", {"root": str(repo), "goal": "새 파일"})
+    assert res["isError"] is False
+    note = (repo / "docs" / "HANDOFF.md").read_text(encoding="utf-8")
+    assert "app/new.py" in note
+    assert "docs/HANDOFF.md" not in note  # the note never lists itself as work
+
+
+def test_mcp_handoff_write_outside_git_still_writes(tmp_path):
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    res = mcp_server._call("handoff_write", {"root": str(plain), "goal": "git 없이"})
+    assert res["isError"] is False
+    assert "no git" in res["content"][0]["text"]
+    assert (plain / "docs" / "HANDOFF.md").exists()
 
 
 def test_cursor_execute_calls_are_not_call_edges(repo_ctx):
