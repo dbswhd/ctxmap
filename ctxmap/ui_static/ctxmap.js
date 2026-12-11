@@ -290,8 +290,10 @@
       ctx.beginPath();
       ctx.setLineDash(linkStyle(link.kind));
       ctx.lineWidth = (near ? 1.5 : 1) / zoom;
-      ctx.strokeStyle = near ? color.accent : color.line;
-      ctx.globalAlpha = focus ? (near ? 0.95 : 0.16) : searching ? (lit ? 1 : 0.12) : strong;
+      // 선 색 = 출발(호출하는 쪽) 노드의 파일 색. 회색 파일·테스트에서 나가는 선은 회색 그대로.
+      const tinted = link.a.cat >= 0;
+      ctx.strokeStyle = near ? color.accent : tinted ? link.a.tone : color.line;
+      ctx.globalAlpha = focus ? (near ? 0.95 : 0.16) : searching ? (lit ? 1 : 0.12) : strong * (tinted ? 0.45 : 1);
       ctx.moveTo(link.a.x, link.a.y);
       ctx.lineTo(link.b.x, link.b.y);
       ctx.stroke();
