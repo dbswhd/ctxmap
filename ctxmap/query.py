@@ -949,7 +949,7 @@ def _dedupe(rows: list[dict]) -> list[dict]:
 
 def _neighbour_sections(conn, root, callers, callees, max_callers, max_callees, prefer_file: str,
                         name_only: int = 0) -> list[tuple[str, str]]:
-    """Depth-1 neighbours as real code: caller call-sites, callee definition heads."""
+    """Depth-1 neighbours: caller call-sites as code, callees as signature and place."""
     out: list[tuple[str, str]] = []
     if callers:
         blocks = []
@@ -993,12 +993,13 @@ def _neighbour_sections(conn, root, callers, callees, max_callers, max_callees, 
                 far.append(d)
         blocks = []
         for c, d in (same + near)[:max_callees]:
-            lines = read_lines(root, d["file"])
-            snip = numbered(lines, max(1, d["start_line"] - 1), d["start_line"] + 5)
-            blocks.append(
-                f"### {d['qualname']}  {d['file']}:{d['start_line']}-{d['end_line']} (definition head)\n"
-                f"```\n{snip}\n```"
-            )
+            # A callee is a place to go next, not a body to read now: the signature and the
+            # line range let the agent open it only if the query is about how it works.
+            sig = " ".join((d.get("sig") or "").split())
+            if len(sig) > 100:
+                sig = sig[:100].rstrip() + "…"
+            place = f"{d['qualname']}  {d['file']}:{d['start_line']}-{d['end_line']}"
+            blocks.append(f"- {place}" + (f" — {sig}" if sig else ""))
         head = f"## Callees ({len(same) + len(near) + len(far) + len(missing)} by name, same-file first)"
         text = head + "\n" + "\n".join(blocks) if blocks else head
         rest = [d["qualname"] for d in far] + missing
