@@ -1,4 +1,4 @@
-"""ctxmap command line: index / map / focus / stats / serve (MCP over stdio)."""
+"""ctxmap command line: index / map / focus / find / stats / serve (MCP over stdio) / ui."""
 from __future__ import annotations
 
 import argparse
@@ -162,6 +162,14 @@ def cmd_serve(args) -> int:
     return serve(args.root)
 
 
+def cmd_ui(args) -> int:
+    # The viewer is imported here and nowhere else, so map/focus/find/serve never load
+    # http.server, webbrowser or the rest of what it drags in.
+    from .ui import serve as serve_ui
+
+    return serve_ui(args.root, args.host, args.port, not args.no_open)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="ctxmap", description="Token-budgeted code context packer for AI agents.")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -200,6 +208,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     v = sub.add_parser("serve", parents=[common], help="MCP server over stdio")
     v.set_defaults(func=cmd_serve)
+
+    u = sub.add_parser("ui", help="local read-only graph viewer in the browser")
+    u.add_argument("--root", default=".", help="repository root (default: .)")
+    u.add_argument("--host", default="127.0.0.1", help="bind address (default 127.0.0.1)")
+    u.add_argument("--port", type=int, default=8765, help="port (default 8765; 0 picks a free one)")
+    u.add_argument("--no-open", action="store_true", help="do not open a browser")
+    u.set_defaults(func=cmd_ui)
     return p
 
 

@@ -9,6 +9,7 @@
 3. **`focus`** — 심볼 하나(또는 파일 하나)에 대해 **실제 소스 본문 + 호출자/피호출자의 실제 코드 스니펫 + 매핑된 테스트 + git 이력**을 1,800토큰 안에.
 4. **`find`** — 문자열 검색 결과를 **심볼 단위로 묶어** 소스·호출자·테스트·다운스트림까지 1,800토큰 안에.
 5. **사용 기록** — `map`/`focus`/`find`가 실행될 때마다 `.ctxmap/usage.jsonl`에 출력 토큰·소요 시간을 남기고, `stats`가 명령별 횟수와 평균을 함께 보여 준다(인덱스를 재구축해도 기록은 남는다).
+6. **`ui`** — 같은 색인을 브라우저에서 그래프로 보는 읽기 전용 뷰어. `mode=ro`로만 읽고 아무것도 쓰지 않는다.
 
 파서는 tree-sitter로 Python/JS/TS를 읽고, 검색은 ripgrep이 있으면 쓰고 없으면 `git grep`, 그다음 순수 파이썬으로 내려간다.
 `tiktoken`이 있으면 cl100k_base로 토큰을 세고, 없거나 오프라인이면 휴리스틱 계수로 폴백한다.
@@ -49,6 +50,9 @@ ctxmap stats --root /path/to/repo
 
 # MCP 서버 (stdio, newline-delimited JSON-RPC 2.0)
 ctxmap serve --root /path/to/repo
+
+# 색인 그래프를 브라우저에서 (읽기 전용 뷰어)
+ctxmap ui --root /path/to/repo [--port 8765] [--no-open]
 ```
 
 `map`/`focus`/`find`는 **쿼리 직전에 자동으로 증분 갱신**한다. 별도 `index` 호출은 필요 없다.
@@ -72,6 +76,42 @@ ctxmap serve --root /path/to/repo
 `initialize` / `tools/list` / `tools/call`만 구현한 경량 stdio 서버다.
 노출 도구는 `ctxmap_map`(root, budget), `ctxmap_focus`(target, root, budget), `ctxmap_find`(pattern, root, budget).
 Claude Desktop·Cursor 등의 stdio 설정에 `ctxmap serve --root <repo>`를 등록하면 된다.
+
+`initialize` 응답에는 `instructions`가 함께 실린다(한 문단, 약 140토큰). 에이전트가 도구를 고르기 전에 읽는 자리라, "grep·sed 대신 ctxmap부터", 어떤 확장자를 인덱싱하는지, 나머지 언어는 직접 읽으라는 것까지 여기에 적어 둔다.
+
+### 에이전트에 심어 두기
+
+MCP를 붙이지 않고 CLI만 쓰는 에이전트라면 `CLAUDE.md`·`AGENTS.md`·`GEMINI.md` 같은 지침 파일에 아래 두 줄을 그대로 넣으면 된다. `.py`/`.js`/`.ts`/`.tsx`가 섞인 저장소에도 같이 통한다.
+
+```md
+`.py`/`.js`/`.ts`/`.tsx`가 섞인 저장소에서 구조를 파악하거나 일부만 읽어야 할 때는 `grep -A`·`sed -n`보다 `ctxmap map` → `ctxmap focus <심볼|파일>` → `ctxmap find <정규식>` 순서를 먼저 쓴다.
+MCP 서버를 붙였다면 같은 일을 `ctxmap_map`·`ctxmap_focus`·`ctxmap_find` 도구로 하고, 호출자·테스트·다운스트림이 함께 오니 파일 전체를 읽지 않는다.
+```
+
+## `ui` — 색인을 브라우저에서
+
+```bash
+ctxmap ui --root .                         # http://127.0.0.1:8765/ 를 열고 Ctrl-C까지 돈다
+ctxmap ui --root . --port 9000 --no-open   # 포트만 바꾸고 브라우저는 직접 연다
+ctxmap ui --root . --host 0.0.0.0          # 같은 네트워크의 다른 기기에서 본다
+```
+
+색인을 **읽기 전용**으로만 연다. `.ctxmap/index.db`는 `mode=ro`라 뷰어를 띄워 둬도 색인 파일이 생기거나 바뀌지 않고, 수정 중인 파일을 확인할 때 부르는 `git status`도 `--no-optional-locks`로 돌려 git 인덱스를 건드리지 않는다. 읽다 실패하면 화면에 빈 상태만 남는다.
+
+* `--root`의 레포에 더해, 같은 부모 디렉터리에서 `.ctxmap/index.db`를 가진 형제 프로젝트가 레포 목록에 오른다. 색인이 없는 루트도 "색인 없음"으로 올라오고, 고르면 `ctxmap map`을 한 번 돌리라는 안내가 뜬다.
+* 그래프는 허브 심볼과 `git status`가 짚은 작업 중 파일을 씨앗으로 최대 180개 노드를 고르고, 노드를 클릭하면 그 심볼의 호출자·피호출자·테스트만 남기고 나머지를 흐린다. 엣지 종류 필터, 심볼·파일 검색(`/`), 노드 끌어 옮기기, 휠 줌, 더블클릭으로 화면 맞춤.
+* 엣지는 이름만 들고 있으므로, 같은 파일에서 못 찾으면 **같은 언어 계열**(`.py/.pyi`끼리, `.js/.jsx/.ts/.tsx`끼리) 안에서만 이름을 잇는다 — Python `dict.get()`이 JS의 `get`에 이어지지 않는다. 호출 줄마다 엣지가 하나씩 생기므로 인스펙터 목록은 `(이름, 파일)` 기준으로 접은 뒤 개수를 센다.
+* 아래 띠에는 `.ctxmap/usage.jsonl` 누적 사용량(실행 횟수·평균 출력 토큰·평균 응답 시간)이 붙는다.
+
+HTTP로는 세 개만 연다.
+
+| 경로 | 응답 |
+| --- | --- |
+| `GET /` | 화면 한 장(HTML). 데이터는 아래 두 API에서 받는다 |
+| `GET /api/repos` | 레포 목록(이름·경로·색인 유무·파일/심볼/엣지 수) |
+| `GET /api/graph?repo=<이름>[&max_nodes=N]` | 노드·선·파일 목록·통계·사용량 |
+
+색인이 없거나(`reason: "missing"`) 이름이 틀리면(`reason: "unknown"`) 200과 함께 `available: false`와 빈 그래프를 준다. `ui`는 `cli`가 `ui` 서브커맨드를 실행할 때만 임포트되므로 `map`·`focus`·`find`·`serve`는 이 모듈을 아예 로드하지 않는다.
 
 ## 인덱스 스키마
 
@@ -273,8 +313,10 @@ ctxmap/
   ctxmap/render.py        토큰 계수·예산 절단
   ctxmap/gitx.py          git log·status 조회
   ctxmap/usage.py         .ctxmap/usage.jsonl 사용 기록(append)·집계
-  ctxmap/mcp_server.py    stdio JSON-RPC MCP 서버 (map/focus/find)
-  tests/                  pytest 81개 (증분·tests 엣지·예산·추출·MCP·find·백엔드·미추적·작업트리·downstream 본문·유틸 필터·사용 기록)
+  ctxmap/mcp_server.py    stdio JSON-RPC MCP 서버 (map/focus/find) + `instructions`
+  ctxmap/ui.py            `ctxmap ui`: 읽기 전용 HTTP 뷰어(색인 펼치기·노드 고르기)
+  ctxmap/ui_static/       뷰어 정적 자산 ctxmap.js·ctxmap.css (패키지에 포함)
+  tests/                  pytest 94개 (증분·tests 엣지·예산·추출·MCP·find·백엔드·미추적·작업트리·downstream 본문·유틸 필터·사용 기록·UI)
   bench.py                실측 스크립트
   samples/                데모 프로젝트에서 뽑은 실제 출력 3개 + 재생성 스크립트
   LICENSE                 MIT
