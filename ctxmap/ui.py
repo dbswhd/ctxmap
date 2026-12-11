@@ -18,6 +18,8 @@ drawing a line.
 from __future__ import annotations
 
 import json
+import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -36,6 +38,7 @@ NEIGHBOURS = 6  # callers / callees / tests carried to the inspector
 USAGE_RECENT = 10
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
+MAP_BUDGET, FOCUS_BUDGET = 1200, 1800  # `ctxmap map` / `ctxmap focus`의 기본 예산과 같게
 STATIC_DIR = Path(__file__).resolve().parent / "ui_static"
 STATIC_TYPES = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8"}
 
@@ -367,6 +370,46 @@ def graph(root, max_nodes: int = MAX_NODES, modified: set[str] | None = None) ->
     }
 
 
+def pack(root, target: str = "") -> dict:
+    """에이전트가 받을 글: 대상이 없으면 `ctxmap map`, 있으면 `ctxmap focus <target>`.
+
+    색인은 읽기만 하고(`mode=ro`) 다시 만들지 않는다. 섹션마다 토큰과 예산 안에 들었는지를 같이 준다.
+    """
+    from . import query, render  # 팩을 볼 때만 필요하다
+
+    root = Path(root)
+    db = db_path(root)
+    if not db.is_file():
+        return {"available": False, "reason": "missing"}
+    budget = FOCUS_BUDGET if target else MAP_BUDGET
+    try:
+        conn = _connect(db)
+        try:
+            counts = _counts(conn)
+            check = {"total_ms": 0.0, "changed": 0, "parse_ms": 0.0, **counts}
+            payload = (query.focus_payload(root, conn, target, check, budget=budget) if target
+                       else query.map_payload(root, conn, counts, check))
+        finally:
+            conn.close()
+    except Exception:
+        return {"available": False, "reason": "unreadable"}
+    # ui는 색인을 갱신하지 않으므로 증분 검사 줄 대신 그 사실을 적는다
+    payload["footer"] = re.sub(r"\[index\][^\n]*", "[index] ui preview · read-only, not re-indexed", payload["footer"])
+    fit = render.fit(payload, budget, must_keep=None if target else 0)
+    sections = [{"name": name, "tokens": render.count_tokens(text.strip("\n")) + 1,
+                 "kept": name not in fit["trimmed"], "truncated": f"{name}(truncated)" in fit["trimmed"]}
+                for name, text in payload["sections"] if text.strip("\n")]
+    return {"available": True, "cmd": "focus" if target else "map", "target": target,
+            "kind": payload.get("kind"), "text": fit["text"], "tokens": fit["tokens"], "budget": budget,
+            "sections": sections, "resolved": _resolved(payload) if payload.get("kind") == "symbol" else None}
+
+
+def _resolved(payload: dict) -> dict | None:
+    """focus가 실제로 고른 정의(이름이 여럿일 때 화면에서 고른 것과 다를 수 있다)."""
+    m = re.search(r"· (\S+?):(\d+)-(\d+)", payload.get("title", ""))
+    return {"file": m.group(1), "line": int(m.group(2))} if m else None
+
+
 def usage(root) -> dict:
     """`.ctxmap/usage.jsonl` 누적 사용량. 파일이 없거나 줄이 깨져도 조용히 0으로 센다."""
     counts = {"runs": 0, "tokens": 0.0, "ms": 0.0}
@@ -417,37 +460,24 @@ def usage(root) -> dict:
 # ---------- 화면 ----------
 
 def render_page() -> bytes:
-    """한 장짜리 화면. 데이터는 전부 `/api/*`에서 받는다(SSR 없음)."""
-    kinds = "".join(
-        f'<label class="on"><input type="checkbox" data-kind="{k}" checked>{k}</label>'
-        for k in EDGE_KINDS
-    )
-    return f"""<!doctype html>
+    """한 장짜리 화면. 왼쪽 그래프는 심볼을 고르는 곳, 오른쪽은 에이전트가 받는 팩. 데이터는 `/api/*`에서 받는다."""
+    return """<!doctype html>
 <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="color-scheme" content="light dark"><title>ctxmap · ui</title>
+<meta name="color-scheme" content="light dark"><title>ctxmap</title>
 <link rel="stylesheet" href="/static/ctxmap.css"><script src="/static/ctxmap.js" defer></script></head>
 <body>
-<header class="bar">
-<span class="here">ctxmap</span><span class="tag">ui</span>
-<span class="grow"></span>
-<label>레포 <select id="repo" aria-label="레포"></select></label>
-<span class="search"><input id="q" type="search" placeholder="심볼·파일 검색  /" aria-label="심볼·파일 검색" autocomplete="off" spellcheck="false"><output id="qcount" for="q" aria-live="polite"></output></span>
-<div class="edges" id="kinds" role="group" aria-label="엣지 필터">{kinds}</div>
-<button class="flat" id="reset" type="button">줌 리셋</button>
-</header>
 <main>
-<div class="stage"><canvas id="graph" aria-label="ctxmap 노드 그래프"></canvas>
-<p class="hint" id="hint">레포를 고르는 중…</p>
-<ul class="legend" id="legend" hidden>
-<li><i style="background:var(--tone-3)"></i>심볼 — 크기 = 연결 수</li>
-<li><i style="background:none;border:1px solid var(--tone-3)"></i>모듈·파일</li>
-<li><i style="background:none;border:1px solid var(--accent)"></i>작업 중 파일</li>
-</ul>
-<p class="stats" id="stats"></p>
-</div>
-<aside class="inspector" id="inspector" aria-label="심볼 인스펙터"><p class="empty">레포를 고르면 색인 그래프가 여기 열립니다.</p></aside>
+<section class="stage">
+<header class="top">
+<b class="mark">ctxmap</b>
+<select id="repo" aria-label="레포"></select>
+<input id="q" type="search" placeholder="심볼 찾기" aria-label="심볼 찾기" autocomplete="off" spellcheck="false">
+</header>
+<canvas id="graph" aria-label="심볼 그래프. 노드를 누르면 그 심볼의 focus 팩이 오른쪽에 나온다"></canvas>
+<p class="hint" id="hint">불러오는 중…</p>
+</section>
+<aside class="pack" id="pack" aria-live="polite"></aside>
 </main>
-<footer class="gauges" id="gauges" aria-label="사용량"></footer>
 </body></html>""".encode()
 
 
@@ -483,6 +513,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json({"repos": discover(self.server.root)})
         if path == "/api/graph":
             return self._graph(parse_qs(parsed.query))
+        if path == "/api/pack":
+            return self._pack(parse_qs(parsed.query))
         if path.startswith("/static/"):
             asset = _asset(path[len("/static/"):])
             if asset is None:
@@ -511,6 +543,13 @@ class _Handler(BaseHTTPRequestHandler):
         payload.update(usage=usage(root), repo=repo["name"], display=repo["display"])
         return self._json(payload)
 
+    def _pack(self, query):
+        wanted = (query.get("repo") or [""])[0]
+        repo = next((r for r in discover(self.server.root) if r["name"] == wanted), None)
+        if repo is None:
+            return self._json({"available": False, "reason": "unknown"})
+        return self._json(pack(Path(repo["path"]), (query.get("target") or [""])[0].strip()))
+
     def _json(self, data, status: int = 200):
         body = json.dumps(data, ensure_ascii=False).encode()
         return self._send(status, body, "application/json; charset=utf-8")
@@ -538,6 +577,8 @@ class UIServer(ThreadingHTTPServer):
 
 def make_server(root, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> UIServer:
     """뷰어 서버를 만들기만 한다(테스트는 `server_address[1]`로 고른 포트를 읽는다)."""
+    # 팩을 만들 때 gitx가 부르는 `git status`가 git index를 새로 쓰지 않게(`--no-optional-locks`와 같다)
+    os.environ["GIT_OPTIONAL_LOCKS"] = "0"
     return UIServer((host, port), root)
 
 

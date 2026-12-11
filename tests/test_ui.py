@@ -65,14 +65,48 @@ def test_graph_returns_nodes_links_and_stats(server):
     assert [c["name"] for c in parse["callers"]] and "file" in parse["callers"][0]
 
 
+def test_pack_is_what_the_agent_gets(server):
+    """No target -> the `map` pack; a symbol -> its `focus` pack, with per-section tokens."""
+    srv, repo = server
+    _, m = get_json(srv, f"/api/pack?repo={repo.name}")
+    assert m["available"] and m["cmd"] == "map" and m["budget"] == ui.MAP_BUDGET
+    assert m["text"].startswith("# ctxmap map") and 0 < m["tokens"] <= m["budget"]
+    assert "ui preview · read-only" in m["text"] and "incremental check" not in m["text"]
+
+    _, f = get_json(srv, f"/api/pack?repo={repo.name}&target=parse")
+    assert f["cmd"] == "focus" and f["budget"] == ui.FOCUS_BUDGET
+    assert f["text"].startswith("# ctxmap focus · ") and "parse" in f["text"]
+    assert f["sections"][0]["name"] == "source" and f["sections"][0]["kept"]
+    assert all(s["tokens"] > 0 for s in f["sections"])
+    assert f["resolved"]["file"].endswith(".py")
+
+    _, missing = get_json(srv, "/api/pack?repo=no-such-repo")
+    assert missing["available"] is False
+
+
+def test_pack_drops_sections_past_the_budget(indexed, monkeypatch):
+    repo, conn, _ = indexed
+    monkeypatch.setattr(ui, "FOCUS_BUDGET", 60)
+    f = ui.pack(repo, "parse")
+    kept = [s["kept"] for s in f["sections"]]
+    assert kept[0] and False in kept, "a tiny budget keeps the source and cuts the rest"
+    assert kept == sorted(kept, reverse=True), "once a section is cut, everything below it is cut too"
+
+
 def test_viewer_never_writes_to_the_index(server):
     srv, repo = server
     db = repo / ".ctxmap" / "index.db"
+    git_index = repo / ".git" / "index"
+    git_before = git_index.stat().st_mtime_ns if git_index.exists() else None
     before = (db.read_bytes(), db.stat().st_mtime_ns)
     get_json(srv, "/api/repos")
     get_json(srv, f"/api/graph?repo={repo.name}")
+    get_json(srv, f"/api/pack?repo={repo.name}")  # map 팩은 git status를 부른다
+    get_json(srv, f"/api/pack?repo={repo.name}&target=parse")
     after = (db.read_bytes(), db.stat().st_mtime_ns)
     assert after == before, "the index must be opened read-only"
+    if git_before is not None:
+        assert git_index.stat().st_mtime_ns == git_before, "git status must not refresh the git index"
     assert not (repo / ".ctxmap" / "index.db-wal").exists()
     assert not (repo / ".ctxmap" / "index.db-journal").exists()
 
@@ -116,11 +150,11 @@ def test_page_and_static_assets_load(server):
 
     status, ctype, js = get(srv, "/static/ctxmap.js")
     assert status == 200 and "javascript" in ctype
-    assert b"/api/graph" in js and b"/ctxmap/api" not in js
+    assert b"/api/graph" in js and b"/api/pack" in js and b"/ctxmap/api" not in js
 
     status, ctype, css = get(srv, "/static/ctxmap.css")
     assert status == 200 and ctype.startswith("text/css")
-    assert b"--accent" in css
+    assert b"--blue" in css
 
 
 def test_static_asset_paths_cannot_escape(server):
