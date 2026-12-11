@@ -239,7 +239,7 @@ The graph takes hub symbols and files you are editing as seeds, then grows to 18
 
 ## Limits, on purpose
 
-- **Names, not types.** `self.x()` and `obj.x()` are resolved by name. When several definitions share a name, the pack lists the alternatives as `[also matched]` and picks by import, language and file. Dynamic dispatch is missed.
+- **Names, not types.** `self.x()` and `obj.x()` are resolved by name. When several definitions share a name, the pack lists the alternatives as `[also matched]` and picks by import, language and file. A method call (`obj.x()`, not `module.x()`) only reaches methods: the caller's own class first in its file, and no edge at all when classes in other files both define `x`. Built-in container and string methods (`d.get()`, `items`, `append`, `join`, JS `map`, `push`, …) called on anything but `self`/`this` or an imported module are not recorded, so they never pile onto a class that happens to define `get`. Dynamic dispatch is missed.
 - **Python, JavaScript and TypeScript.** Other languages are not indexed at all — they do not appear in `map` either.
 - **Untracked files split.** New files are indexed immediately, but `find --backend git` searches only tracked files; `rg` and `python` backends include them.
 - **The index is a cache, not a database.** Speed was chosen over durability; a damaged index is rebuilt, and `usage.jsonl` is kept separately so history survives a rebuild.

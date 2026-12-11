@@ -510,7 +510,7 @@ def resolve(conn: sqlite3.Connection, target: str) -> tuple[str, object, list[di
     return "symbol", rows[0], rows[1:6]
 
 
-def _def_of(conn: sqlite3.Connection, name: str, prefer_file: str) -> dict | None:
+def _def_of(conn: sqlite3.Connection, name: str, prefer_file: str, member: bool = False) -> dict | None:
     rows = [_row(r) for r in conn.execute(
         "SELECT * FROM symbols WHERE name=? AND kind<>'module' LIMIT 20", (name,))]
     if not rows:
@@ -520,7 +520,7 @@ def _def_of(conn: sqlite3.Connection, name: str, prefer_file: str) -> dict | Non
         head = rows[:5]
         head.sort(key=lambda r: (r["file"] != prefer_file, -_support(conn, r["name"], r["file"]), len(r["qualname"])))
         rows = head + rows[5:]
-    return rows[0]
+    return langs.pick_definition(rows, prefer_file, member=member)
 
 
 def _callers(conn: sqlite3.Connection, name: str, skip_id: int | None, exclude_tests: bool = True,
@@ -555,7 +555,8 @@ def _callers(conn: sqlite3.Connection, name: str, skip_id: int | None, exclude_t
 
 def _callees(conn: sqlite3.Connection, src_id: int) -> list[dict]:
     rows = [_row(r) for r in conn.execute(
-        "SELECT dst_name AS name, MIN(line) AS line FROM edges WHERE src_id=? AND kind='calls' GROUP BY dst_name ORDER BY line",
+        "SELECT dst_name AS name, MIN(line) AS line, MIN(member) AS member FROM edges"
+        " WHERE src_id=? AND kind='calls' GROUP BY dst_name ORDER BY line",
         (src_id,),
     )]
     return rows
@@ -733,7 +734,7 @@ def focus_payload(
         callees: list[dict] = []
         for s in syms[:6]:
             for c in _callees(conn, s["id"])[:3]:
-                if _def_of(conn, c["name"], rel):
+                if _def_of(conn, c["name"], rel, c["member"]):
                     callees.append({**c, "owner": s["name"]})
         tests: list[dict] = []
         for s in syms[:12]:
@@ -834,7 +835,7 @@ def _neighbour_sections(conn, root, callers, callees, max_callers, max_callees, 
             if c["name"] in shown:
                 continue
             shown.add(c["name"])
-            d = _def_of(conn, c["name"], prefer_file)
+            d = _def_of(conn, c["name"], prefer_file, c["member"])
             if d is None:
                 missing.append(c["name"])
             elif d["file"] == prefer_file:
@@ -903,16 +904,16 @@ def _depth2(conn, callers, callees, prefer_file: str, limit: int = 6,
             if len(out) >= limit:
                 return _depth2_text(out, bodies, utils)
     for c in callees[:4]:
-        d = _def_of(conn, c["name"], prefer_file)
+        d = _def_of(conn, c["name"], prefer_file, c["member"])
         if d is None:
             continue
-        kids = [k for k in _callees(conn, d["id"])[:3] if _def_of(conn, k["name"], prefer_file)]
+        kids = [k for k in _callees(conn, d["id"])[:3] if _def_of(conn, k["name"], prefer_file, k["member"])]
         if not kids:
             continue
         out.append(f"  {d['qualname']} → " + ", ".join(k["name"] for k in kids))
         if bodies < want_bodies and root is not None:
             for k in kids:
-                kd = _def_of(conn, k["name"], prefer_file)
+                kd = _def_of(conn, k["name"], prefer_file, k["member"])
                 if kd is None or kd["kind"] == "class" or kd["id"] in (d["id"],):
                     continue
                 reason = util_reason(conn, kd)

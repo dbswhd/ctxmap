@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS edges(
     dst_name TEXT NOT NULL,
     kind TEXT NOT NULL,
     line INTEGER NOT NULL,
+    member INTEGER NOT NULL DEFAULT 0,
     UNIQUE(src_id, dst_name, kind, line)
 );
 CREATE INDEX IF NOT EXISTS idx_edges_dst ON edges(dst_name, kind);
@@ -76,6 +77,8 @@ def connect(root: str | os.PathLike) -> sqlite3.Connection:
         conn.executescript(SCHEMA)
         conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('root', ?)", (str(Path(root).resolve()),))
         conn.commit()
+    elif "member" not in {r[1] for r in conn.execute("PRAGMA table_info(edges)")}:
+        conn.execute("ALTER TABLE edges ADD COLUMN member INTEGER NOT NULL DEFAULT 0")  # index from before v2
     # The index is a rebuildable cache: trade crash durability for speed.
     conn.execute("PRAGMA journal_mode=OFF")
     conn.execute("PRAGMA synchronous=OFF")
@@ -141,6 +144,10 @@ def update(root: str | os.PathLike, conn: sqlite3.Connection, full: bool = False
     """Bring the index up to date.  Params: full=True rebuilds everything."""
     t0 = time.perf_counter()
     root = Path(root).resolve()
+    made_by = conn.execute("SELECT value FROM meta WHERE key='extractor'").fetchone()
+    if made_by is None or made_by[0] != str(langs.EXTRACTOR):  # edges from older rules are wrong
+        full = True
+        conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('extractor', ?)", (str(langs.EXTRACTOR),))
     if full:
         conn.execute("DELETE FROM edges")
         conn.execute("DELETE FROM symbols")
@@ -205,9 +212,9 @@ def update(root: str | os.PathLike, conn: sqlite3.Connection, full: bool = False
         for e in edges:
             src = ids[e.src] if 0 <= e.src < len(ids) else (ids[0] if ids else None)
             if src is not None:
-                rows.append((src, e.dst_name, e.kind, e.line))
+                rows.append((src, e.dst_name, e.kind, e.line, int(e.member)))
         conn.executemany(
-            "INSERT OR IGNORE INTO edges(src_id, dst_name, kind, line) VALUES(?,?,?,?)", rows
+            "INSERT OR IGNORE INTO edges(src_id, dst_name, kind, line, member) VALUES(?,?,?,?,?)", rows
         )
         conn.execute(
             "INSERT OR REPLACE INTO files(path, mtime_ns, size, lang) VALUES(?,?,?,?)",

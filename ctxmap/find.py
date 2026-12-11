@@ -370,7 +370,7 @@ def _downstream_block(conn: sqlite3.Connection, symbol: dict, root: str | Path |
     for callee in entries:
         if len(picks) >= 4 or lines_used > 9:
             break
-        definition = query._def_of(conn, callee["name"], symbol["file"])
+        definition = query._def_of(conn, callee["name"], symbol["file"], callee["member"])
         if definition is None or definition["id"] == symbol["id"]:
             continue
         if langs.is_test_path(definition["file"]):
@@ -381,7 +381,7 @@ def _downstream_block(conn: sqlite3.Connection, symbol: dict, root: str | Path |
         lines_used += 1
         children: list[str] = []
         for step in query._callees(conn, definition["id"])[:5]:
-            nested_def = query._def_of(conn, step["name"], definition["file"])
+            nested_def = query._def_of(conn, step["name"], definition["file"], step["member"])
             if nested_def is None or nested_def["id"] in (symbol["id"], definition["id"]):
                 continue
             if langs.is_test_path(nested_def["file"]):

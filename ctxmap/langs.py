@@ -35,6 +35,45 @@ def detect_lang(path: str) -> str | None:
     return LANG_BY_EXT.get(ext)
 
 
+# Bump when extraction rules change: `store.update` rebuilds an index made by another version.
+EXTRACTOR = 3
+
+
+def family(path: str) -> str:
+    """Languages a name may resolve across: `.py/.pyi` together, JS/TS together."""
+    lang = detect_lang(path) or ""
+    return "js" if lang in ("javascript", "typescript", "tsx") else lang
+
+
+def pick_definition(cands: list[dict], src_file: str = "", src_qual: str = "", member: bool = False) -> dict | None:
+    """Which same-named definition (`file`, `qualname`, in the caller's preferred order) a
+    name-only call from `src_file`/`src_qual` points at, or None when the name cannot tell.
+
+    Same file first, the caller's own class before other classes there. Elsewhere only the
+    caller's language family, and test files only for test callers. A top-level function wins a
+    bare call; a `member` call (`obj.run()`) only reaches methods, and methods of two or more
+    classes are ambiguous - the name does not say which.
+    """
+    if member:
+        cands = [c for c in cands if "." in c["qualname"]]
+    same = [c for c in cands if c["file"] == src_file]
+    if same:
+        owner = src_qual.rpartition(".")[0]
+        return next((c for c in same if owner and c["qualname"].rpartition(".")[0] == owner), same[0])
+    pool = cands
+    if src_file:
+        fam = family(src_file)
+        pool = [c for c in pool if family(c["file"]) == fam]
+        if not is_test_path(src_file):
+            pool = [c for c in pool if not is_test_path(c["file"])]
+    top = [c for c in pool if "." not in c["qualname"]]
+    if top:
+        return top[0]
+    if len({c["qualname"].rpartition(".")[0] for c in pool}) > 1:
+        return None
+    return pool[0] if pool else None
+
+
 def is_test_path(path: str) -> bool:
     p = "/" + path.lower().lstrip("/")
     name = p.rsplit("/", 1)[-1]
@@ -92,6 +131,7 @@ class RawEdge:
     dst_name: str
     kind: str
     line: int
+    member: bool = False  # `obj.name()` on an object, not a module: a method, never a top-level function
 
 
 # --------------------------------------------------------------------------- #
@@ -172,19 +212,55 @@ _DB_RECEIVERS = {"c", "conn", "connection", "cur", "cursor", "db", "database", "
 _DB_METHODS = {"execute", "executemany", "executescript", "fetchone", "fetchall", "fetchmany", "commit", "rollback"}
 
 
-def _py_callee(node, source: bytes) -> str:
+# Methods of the built-in containers and strings (Python dict/list/set/str, JS Array/Map/Set/
+# String/Promise). Called on anything but self/cls/this or an imported module they belong to the
+# built-in type, and a name-only edge would wire every `d.get()` to whichever class defines `get`.
+_BUILTIN_METHODS = frozenset("""
+get items keys values setdefault update pop popitem copy clear fromkeys
+append extend insert remove index count sort reverse
+add discard union intersection difference issubset issuperset
+join split rsplit splitlines strip lstrip rstrip replace startswith endswith lower upper
+format encode decode find rfind partition rpartition zfill ljust rjust casefold
+isdigit isalpha isalnum isspace isupper islower
+push shift unshift slice splice concat map filter forEach reduce some every findIndex
+includes indexOf lastIndexOf flat flatMap fill at entries has set delete then catch finally
+toString toFixed trim trimStart trimEnd padStart padEnd toLowerCase toUpperCase
+startsWith endsWith charAt charCodeAt match matchAll localeCompare
+""".split())
+_OWN_RECEIVERS = {"self", "cls", "this", "super", "super()"}
+
+
+def _member_call(name: str, receiver: str, bound: set[str]) -> tuple[str, bool]:
+    """`receiver.name(...)` -> (edge name, is a method call); name "" for a built-in type's method."""
+    if receiver.split(".", 1)[0] in bound:
+        return name, False  # `json.loads()`: a function of an imported module
+    if name in _BUILTIN_METHODS and receiver not in _OWN_RECEIVERS:
+        return "", True
+    return name, True
+
+
+def _py_callee(node, source: bytes, bound: set[str] = frozenset()) -> tuple[str, bool]:
     fn = node.child_by_field_name("function")
     if fn is None:
-        return ""
+        return "", False
     if fn.type in ("identifier",):
-        return _text(fn, source)
+        return _text(fn, source), False
     if fn.type == "attribute":
         name = _last_ident(fn, source)
         receiver = _text(fn.children[0], source) if fn.children else ""
         if receiver in _DB_RECEIVERS and name in _DB_METHODS:
-            return ""
-        return name
-    return ""
+            return "", True
+        return _member_call(name, receiver, bound)
+    return "", False
+
+
+def _py_bound(node, source: bytes) -> list[str]:
+    """Names an import statement binds in the file: `import a.b` -> a, `x as y` -> y."""
+    out = []
+    for ch in node.children_by_field_name("name"):
+        alias = ch.child_by_field_name("alias") if ch.type == "aliased_import" else None
+        out.append(_text(alias, source) if alias is not None else _text(ch, source).split(".", 1)[0])
+    return out
 
 
 def _py_import_targets(node, source: bytes) -> list[str]:
@@ -259,15 +335,27 @@ def _defs_js(node, prefix: str, acc: list) -> None:
             _defs_js(ch, prefix, acc)
 
 
-def _js_callee(node, source: bytes) -> str:
+def _js_callee(node, source: bytes, bound: set[str] = frozenset()) -> tuple[str, bool]:
     fn = node.child_by_field_name("function") or node.child_by_field_name("constructor")
     if fn is None:
-        return ""
+        return "", False
     if fn.type in ("identifier", "type_identifier"):
-        return _text(fn, source)
+        return _text(fn, source), False
     if fn.type == "member_expression":
-        return _last_ident(fn, source)
-    return ""
+        obj = fn.child_by_field_name("object")
+        return _member_call(_last_ident(fn, source), _text(obj, source) if obj is not None else "", bound)
+    return "", False
+
+
+def _js_bound(node, source: bytes) -> list[str]:
+    """Identifiers an import clause binds (default, `* as ns`, named)."""
+    out, stack = [], [c for c in node.children if c.type == "import_clause"]
+    while stack:
+        n = stack.pop()
+        if n.type == "identifier":
+            out.append(_text(n, source))
+        stack.extend(n.children)
+    return out
 
 
 def _js_bases(node, source: bytes) -> list[str]:
@@ -319,6 +407,7 @@ def extract(source: bytes, lang: str, rel_path: str) -> tuple[list[RawSymbol], l
         index_of[node.id] = len(symbols) - 1
 
     edges: list[RawEdge] = []
+    bound: set[str] = set()  # imported names seen so far: `json.loads()` is a module call, not a method
 
     def walk(node, stack: list[int]) -> None:
         idx = index_of.get(node.id)
@@ -329,10 +418,11 @@ def extract(source: bytes, lang: str, rel_path: str) -> tuple[list[RawSymbol], l
         owner = stack[-1] if stack else 0
         if lang == "python":
             if t == "call":
-                nm = _py_callee(node, source)
+                nm, member = _py_callee(node, source, bound)
                 if nm:
-                    edges.append(RawEdge(owner, nm, "calls", row + 1))
+                    edges.append(RawEdge(owner, nm, "calls", row + 1, member))
             elif t in ("import_statement", "import_from_statement"):
+                bound.update(_py_bound(node, source))
                 for m in _py_import_targets(node, source):
                     edges.append(RawEdge(owner, m, "imports", row + 1))
             elif t == "class_definition":
@@ -340,10 +430,11 @@ def extract(source: bytes, lang: str, rel_path: str) -> tuple[list[RawSymbol], l
                     edges.append(RawEdge(idx if idx is not None else owner, b, "inherits", row + 1))
         else:
             if t in ("call_expression", "new_expression"):
-                nm = _js_callee(node, source)
+                nm, member = _js_callee(node, source, bound)
                 if nm:
-                    edges.append(RawEdge(owner, nm, "calls", row + 1))
+                    edges.append(RawEdge(owner, nm, "calls", row + 1, member))
             elif t == "import_statement":
+                bound.update(_js_bound(node, source))
                 src = node.child_by_field_name("source")
                 if src is not None:
                     mod = _text(src, source).strip("'\"`")

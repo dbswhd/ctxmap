@@ -56,3 +56,54 @@ def test_token_estimator_is_positive_and_monotonic():
     assert render.count_tokens("hello world") >= 2
     assert render.count_tokens("a" * 400) > render.count_tokens("a" * 40)
     assert render.tokenizer_name()
+
+
+def test_builtin_methods_on_other_receivers_are_not_call_edges():
+    src = b'''import os.path
+import json as j
+
+class Cache:
+    def get(self, k):
+        return self.store.get(k)
+
+    def warm(self, d):
+        d.get("a")
+        ", ".join(d)
+        os.path.join("a", "b")
+        j.loads("{}")
+        super().get(1)
+        return self.get("b")
+'''
+    _, edges = langs.extract(src, "python", "pkg/cache.py")
+    calls = sorted((e.dst_name, e.line, e.member) for e in edges if e.kind == "calls")
+    # module calls are plain calls; self./super(). calls are method calls
+    assert calls == [("get", 13, True), ("get", 14, True), ("join", 11, False), ("loads", 12, False), ("super", 13, False)]
+
+    js = b'''import * as api from "./api";
+class Store { load() { this.get(); m.get(1); [1].map(f); api.get(); } }
+'''
+    _, edges = langs.extract(js, "javascript", "static/store.js")
+    assert sorted(e.dst_name for e in edges if e.kind == "calls") == ["get", "get"]  # this.get, api.get
+
+
+def test_pick_definition_splits_same_named_methods_by_owner():
+    d = lambda f, q: {"file": f, "qualname": q}
+    dart, sec, fake = d("firm/dart.py", "Dart.get"), d("firm/sec.py", "Sec.get"), d("tests/test_dart.py", "Fake.get")
+    # two classes elsewhere define get: `obj.get()` cannot tell which
+    assert langs.pick_definition([dart, sec], "firm/run.py") is None
+    # a test double does not make a production name ambiguous, and is never its target
+    assert langs.pick_definition([dart, fake], "firm/run.py") is dart
+    assert langs.pick_definition([fake], "firm/run.py") is None
+    # a top-level function is what a bare call means
+    top = d("firm/util.py", "get")
+    assert langs.pick_definition([dart, sec, top], "firm/run.py") is top
+    # the caller's own class first within its file
+    a, b = d("m.py", "A.get"), d("m.py", "B.get")
+    assert langs.pick_definition([a, b], "m.py", "B.load") is b
+    # `obj.resolve()` is a method call: a top-level `resolve` is not its target
+    fn, meth = d("app/query.py", "resolve"), d("app/paths.py", "Root.resolve")
+    assert langs.pick_definition([fn], "app/ui.py", member=True) is None
+    assert langs.pick_definition([fn, meth], "app/ui.py", member=True) is meth
+    assert langs.pick_definition([fn], "app/query.py", member=True) is None  # same file too
+    # never across languages
+    assert langs.pick_definition([d("static/app.js", "readColors.get")], "ctxmap/query.py") is None

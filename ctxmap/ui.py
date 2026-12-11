@@ -32,6 +32,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
+from . import langs
+
 MAX_NODES = 180
 MAX_LINKS = 1600
 EDGE_KINDS = ("calls", "imports", "inherits", "tests")
@@ -181,44 +183,29 @@ def modified_files(root: Path, timeout: float = 2.0) -> set[str]:
     return files
 
 
-def _family(path: str) -> str:
-    """이름 해석이 넘나들 수 있는 언어 계열: `.py/.pyi`끼리, `.js/.jsx/.mjs/.cjs/.ts/.tsx`끼리."""
-    ext = Path(path).suffix.lower()
-    if ext in (".py", ".pyi"):
-        return "python"
-    if ext in (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx"):
-        return "js"
-    return ext
+def _resolve(name: str, by_name: dict[str, list[dict]], src_file: str = "", src_qual: str = "",
+             member: bool = False) -> dict | None:
+    """edge의 dst 이름을 심볼 하나로 푼다(`langs.pick_definition` 규칙). 정의가 없으면 같은 언어 계열의 모듈.
 
-
-def _resolve(name: str, by_name: dict[str, list[dict]], src_file: str = "") -> dict | None:
-    """edge의 dst 이름을 심볼 하나로 푼다: 같은 파일 → 같은 언어 계열 → 그 안에서 모듈 순.
-
-    엣지는 이름만 들고 있어서 `get`·`run`처럼 흔한 이름이 언어를 넘나든다. Python의 `dict.get()`이
-    JS의 `get`에 이어지면 그래프가 거짓말을 하므로, 같은 파일에서 못 찾으면 같은 계열 후보만 본다.
+    엣지는 이름만 들고 있어서, 어느 클래스의 메서드인지 이름으로 가릴 수 없으면 선을 긋지 않는다.
     """
     picks = by_name.get(name)
     if not picks:
         return None
-    for s in picks:
-        if s["file"] == src_file and s["kind"] != "module":
-            return s
-    family = _family(src_file) if src_file else ""
-    local = [s for s in picks if not family or _family(s["file"]) == family]
-    for s in local:
-        if s["kind"] != "module":
-            return s
-    for s in local:
-        if s["kind"] == "module":
-            return s
-    return None
+    hit = langs.pick_definition([s for s in picks if s["kind"] != "module"], src_file, src_qual, member)
+    if hit:
+        return hit
+    fam = langs.family(src_file) if src_file else ""
+    return next((s for s in picks if s["kind"] == "module" and (not fam or langs.family(s["file"]) == fam)), None)
 
 
 def load_symbols(conn) -> tuple[list[dict], list[tuple]]:
     syms = [dict(r) for r in conn.execute(
         "SELECT id, file, name, qualname, kind, start_line, end_line, sig FROM symbols ORDER BY id")]
+    # 읽기 전용이라 옛 색인(member 열 없음)을 고칠 수 없다: 그때는 0으로 읽는다
+    member = "member" if "member" in {r[1] for r in conn.execute("PRAGMA table_info(edges)")} else "0"
     edges = [tuple(r) for r in conn.execute(
-        "SELECT src_id, dst_name, kind, line FROM edges WHERE kind IN (%s)" % ",".join("?" * len(EDGE_KINDS)),
+        f"SELECT src_id, dst_name, kind, line, {member} FROM edges WHERE kind IN (%s)" % ",".join("?" * len(EDGE_KINDS)),
         EDGE_KINDS)]
     return syms, edges
 
@@ -294,11 +281,11 @@ def graph(root, max_nodes: int = MAX_NODES, modified: set[str] | None = None) ->
 
     # 이름으로 푼 엣지 (자기 자신으로 돌아오는 선은 버린다)
     resolved: list[tuple[int, int, str, int]] = []
-    for src_id, dst_name, kind, line in raw:
+    for src_id, dst_name, kind, line, member in raw:
         src = by_id.get(src_id)
         if not src:
             continue
-        dst = _resolve(dst_name, by_name, src["file"])
+        dst = _resolve(dst_name, by_name, src["file"], src["qualname"], member)
         if dst and dst["id"] != src_id:
             resolved.append((src_id, dst["id"], kind, line))
 

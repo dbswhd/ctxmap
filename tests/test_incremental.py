@@ -83,3 +83,31 @@ def test_full_rebuild_matches_incremental(indexed):
     again = store.update(repo, conn, full=True)
     assert again["symbols"] == first["symbols"]
     assert again["edges"] == first["edges"]
+
+
+def test_index_from_older_extractor_is_rebuilt(tmp_path):
+    from ctxmap import langs, store
+    (tmp_path / "a.py").write_text("def f(d):\n    return d.get(1)\n")
+    conn = store.connect(tmp_path)
+    store.update(tmp_path, conn)
+    conn.execute("INSERT INTO edges(src_id, dst_name, kind, line) VALUES(1, 'stale', 'calls', 1)")
+    conn.execute("UPDATE meta SET value='1' WHERE key='extractor'")
+    store.update(tmp_path, conn)
+    assert conn.execute("SELECT COUNT(*) FROM edges WHERE dst_name IN ('stale', 'get')").fetchone()[0] == 0
+    assert conn.execute("SELECT value FROM meta WHERE key='extractor'").fetchone()[0] == str(langs.EXTRACTOR)
+
+
+def test_viewer_reads_an_index_from_before_the_member_column(tmp_path):
+    import sqlite3
+    from ctxmap import store, ui
+    (tmp_path / "a.py").write_text("def f():\n    return g()\n\n\ndef g():\n    return 1\n")
+    conn = store.connect(tmp_path)
+    store.update(tmp_path, conn)
+    conn.execute("ALTER TABLE edges DROP COLUMN member")
+    conn.commit()
+    conn.close()
+    graph = ui.graph(tmp_path)
+    names = {(graph["nodes"][l["source"]]["name"], graph["nodes"][l["target"]]["name"]) for l in graph["links"]}
+    assert ("f", "g") in names
+    conn = store.connect(tmp_path)  # the writer adds the column back
+    assert "member" in {r[1] for r in conn.execute("PRAGMA table_info(edges)")}
