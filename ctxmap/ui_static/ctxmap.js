@@ -15,7 +15,7 @@
     nodes: [], links: [],
     view: { x: 0, y: 0, k: 1 },
     kinds: new Set(ALL_KINDS),
-    selected: null, hovered: null, matches: new Set(),
+    selected: null, hovered: null, matches: new Set(), cursor: -1,
     sim: { alpha: 0, running: false }, drag: null, notice: "",
     size: { w: 0, h: 0, dpr: 1 },
   };
@@ -27,7 +27,7 @@
     const cs = getComputedStyle(document.documentElement);
     const get = (name) => cs.getPropertyValue(name).trim();
     color = {
-      paper: get("--paper"), ink: get("--ink"), line: get("--line"),
+      paper: get("--paper"), ink: get("--ink"), line: get("--line"), mute: get("--mute"),
       accent: get("--accent"),
       tones: [1, 2, 3, 4, 5].map((i) => get(`--tone-${i}`)),
     };
@@ -123,6 +123,8 @@
     byDegree.slice(0, 4).forEach((n) => { n.forced = true; });  // 겹쳐도 이름을 남기는 허브
     state.selected = null;
     state.matches.clear();
+    $("#q").value = "";
+    $("#qcount").textContent = "";
   }
 
   function tick() {
@@ -267,26 +269,49 @@
   }
 
   function drawLinks(focus) {
-    const strong = state.view.k > 0.55 ? 1 : 0.7;
+    const zoom = state.view.k;
+    const strong = zoom > 0.55 ? 1 : 0.7;
+    const searching = !focus && state.matches.size > 0;
+    const arrows = [];
     for (const link of state.links) {
       if (!state.kinds.has(link.kind)) continue;
       const near = focus && (link.a === state.selected || link.b === state.selected);
+      const lit = searching && state.matches.has(link.a) && state.matches.has(link.b);
       ctx.beginPath();
       ctx.setLineDash(linkStyle(link.kind));
-      ctx.lineWidth = (near ? 1.5 : 1) / state.view.k;
+      ctx.lineWidth = (near ? 1.5 : 1) / zoom;
       ctx.strokeStyle = near ? color.accent : color.line;
-      ctx.globalAlpha = focus ? (near ? 0.95 : 0.16) : strong;
+      ctx.globalAlpha = focus ? (near ? 0.95 : 0.16) : searching ? (lit ? 1 : 0.12) : strong;
       ctx.moveTo(link.a.x, link.a.y);
       ctx.lineTo(link.b.x, link.b.y);
       ctx.stroke();
+      if (near && link.kind !== "tests") arrows.push(link);
     }
     ctx.setLineDash([]);
+    // 선택 주변 선에는 방향(a → b)을 단다: 호출자에서 들어오는지, 피호출자로 나가는지
+    ctx.fillStyle = color.accent;
+    ctx.globalAlpha = 0.95;
+    const size = 6 / zoom;
+    for (const { a, b } of arrows) {
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const d = Math.hypot(dx, dy);
+      if (d < b.r + size * 2) continue;
+      const ux = dx / d, uy = dy / d;
+      const tx = b.x - ux * (b.r + 2 / zoom), ty = b.y - uy * (b.r + 2 / zoom);
+      ctx.beginPath();
+      ctx.moveTo(tx, ty);
+      ctx.lineTo(tx - ux * size - uy * size * 0.5, ty - uy * size + ux * size * 0.5);
+      ctx.lineTo(tx - ux * size + uy * size * 0.5, ty - uy * size - ux * size * 0.5);
+      ctx.closePath();
+      ctx.fill();
+    }
     ctx.globalAlpha = 1;
   }
 
   function drawNodes(focus) {
     const zoom = state.view.k;
     const taken = [];  // 겹치는 이름표는 버린다(연결이 많은 노드가 먼저 자리를 잡는다)
+    const labels = [];
     const dots = state.nodes.map((n) => ({ n, x1: n.x - n.r, y1: n.y - n.r, x2: n.x + n.r, y2: n.y + n.r }));
     ctx.font = `${11 / zoom}px ui-monospace, "SF Mono", Menlo, monospace`;
     for (const n of state.nodes) {
@@ -296,7 +321,8 @@
       const isTest = focus && focus.tests.has(n);
       const linked = isSel || isCaller || isDown || isTest;
       const match = state.matches.size > 0 && state.matches.has(n);
-      const base = focus ? (linked || match ? 1 : 0.18) : 1;  // 스포트라이트 밖은 흐려진다
+      const dim = focus ? !(linked || match) : state.matches.size > 0 && !match;
+      const base = dim ? 0.18 : 1;  // 스포트라이트·검색 밖은 흐려진다
       ctx.globalAlpha = base;
 
       const r = n.r;
@@ -328,24 +354,35 @@
         ctx.lineWidth = 1 / zoom;
         ctx.stroke();
       }
-      const showLabel = (isSel || n === state.hovered || match || n.label) && (!focus || linked || match);
-      if (showLabel) {
-        const label = n.name;
-        const lx = n.x + r + 5 / zoom;
-        const width = ctx.measureText(label).width;
-        const box = { x1: lx, y1: n.y - 6.5 / zoom, x2: lx + width, y2: n.y + 6.5 / zoom };
-        const hits = (t) => !(box.x2 < t.x1 || box.x1 > t.x2 || box.y2 < t.y1 || box.y1 > t.y2);
-        const crowded = taken.some(hits) || dots.some((d) => d.n !== n && hits(d));
-        if (!crowded || n.forced || isSel || n === state.hovered) {
-          taken.push(box);
-          ctx.textAlign = "left";
-          ctx.textBaseline = "middle";
-          ctx.lineWidth = 3 / zoom;
-          ctx.strokeStyle = color.paper;
-          ctx.strokeText(label, lx, n.y);
-          ctx.fillStyle = isSel ? color.accent : color.ink;
-          ctx.fillText(label, lx, n.y);
-        }
+      const isHover = n === state.hovered;
+      const showLabel = (isSel || isHover || match || n.label) && (!focus || linked || match);
+      if (showLabel) labels.push({ n, isSel, isHover, alpha: base, rank: isHover || isSel ? 0 : match ? 1 : 2 });
+    }
+    // 노드를 다 그린 다음 이름표를 올린다(나중 노드가 앞 이름표를 덮지 않게). 호버·선택이 먼저 자리를 잡는다.
+    labels.sort((p, q) => p.rank - q.rank || q.n.degree - p.n.degree);
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    const fewMatches = state.matches.size > 0 && state.matches.size <= 40;  // 일치가 적으면 겹쳐도 이름을 다 보인다
+    for (const { n, isSel, isHover, alpha, rank } of labels) {
+      const lx = n.x + n.r + 5 / zoom;
+      const sub = isHover ? `${shortFile(n.file)}:${n.line}` : "";
+      const width = Math.max(ctx.measureText(n.name).width, sub ? ctx.measureText(sub).width : 0);
+      const box = { x1: lx, y1: n.y - 6.5 / zoom, x2: lx + width, y2: n.y + (sub ? 19.5 : 6.5) / zoom };
+      const hits = (t) => !(box.x2 < t.x1 || box.x1 > t.x2 || box.y2 < t.y1 || box.y1 > t.y2);
+      const crowded = taken.some(hits) || dots.some((d) => d.n !== n && hits(d));
+      if (crowded && !n.forced && !isSel && !isHover && !(fewMatches && rank === 1)) continue;
+      taken.push(box);
+      ctx.globalAlpha = alpha;
+      ctx.lineWidth = 3 / zoom;
+      ctx.strokeStyle = color.paper;
+      ctx.strokeText(n.name, lx, n.y);
+      ctx.fillStyle = isSel ? color.accent : color.ink;
+      ctx.fillText(n.name, lx, n.y);
+      if (sub) {
+        const sy = n.y + 13 / zoom;
+        ctx.strokeText(sub, lx, sy);
+        ctx.fillStyle = color.mute;
+        ctx.fillText(sub, lx, sy);
       }
     }
     ctx.globalAlpha = 1;
@@ -371,7 +408,7 @@
     return `<h2>${title}${more}</h2><ul>` + items.map((it) => {
       const node = state.nodes.find((n) => n.name === it.name && n.file === it.file);
       return `<li><button type="button" data-node="${node ? node.i : ""}">`
-        + `<span class="n">${esc(it.name)}</span><span class="f">${esc(shortFile(it.file))}:${it.line}</span></button></li>`;
+        + `<span class="n">${esc(it.name)}</span><span class="f" title="${esc(it.file)}:${it.line}">${esc(shortFile(it.file))}:${it.line}</span></button></li>`;
     }).join("") + "</ul>";
   }
 
@@ -385,11 +422,11 @@
     const n = state.selected;
     if (!n) {
       const top = [...state.nodes].sort((a, b) => b.degree - a.degree).slice(0, 5);
-      box.innerHTML = `<h2>색인</h2><p class="empty">${esc(d.path)}<br>${d.stats.files}개 파일 · ${d.stats.symbols}개 심볼 · ${d.stats.edges}개 엣지</p>`
+      box.innerHTML = `<h2>색인</h2><p class="empty path">${esc(d.path)}<br>${d.stats.files}개 파일 · ${d.stats.symbols}개 심볼 · ${d.stats.edges}개 엣지</p>`
         + (d.modified.length ? `<p class="where"><b>작업 중</b> ${esc(d.modified.slice(0, 6).join(", "))}</p>` : "")
         + `<h2>허브</h2><ul>` + top.map((h) =>
           `<li><button type="button" data-node="${h.i}"><span class="n">${esc(h.name)}</span>`
-          + `<span class="f">${h.degree}</span></button></li>`).join("") + "</ul>"
+          + `<span class="f" title="${esc(h.file)}">${esc(shortFile(h.file))} · ${h.degree}</span></button></li>`).join("") + "</ul>"
         + `<p class="empty">노드를 클릭하면 호출자·피호출자·테스트가 여기 붙습니다.</p>`;
       return;
     }
@@ -397,7 +434,7 @@
     box.innerHTML = `<h2>${kind}${n.modified ? ' · <span class="chip">작업 중</span>' : ""}</h2>`
       + `<p class="name">${esc(n.qualname || n.name)}</p>`
       + (n.sig && n.sig !== n.qualname ? `<p class="sig">${esc(n.sig)}</p>` : "")
-      + `<p class="where"><b>${esc(shortFile(n.file))}</b>:${n.line}–${n.end_line}</p>`
+      + `<p class="where" title="${esc(n.file)}"><b>${esc(shortFile(n.file))}</b>:${n.line}–${n.end_line}</p>`
       + `<p class="where">들어오는 선 ${n.in} · 나가는 선 ${n.degree - n.in}</p>`
       + neighbourList("호출자 · Callers", n.callers, n.caller_count)
       + neighbourList("피호출자 · Downstream", n.downstream, n.downstream_count)
@@ -542,14 +579,23 @@
       for (const n of state.nodes) {
         if (n.name.toLowerCase().includes(q) || n.file.toLowerCase().includes(q)) state.matches.add(n);
       }
+      if (state.selected) { state.selected = null; renderInspector(); }  // 검색이 스포트라이트를 대신한다
     }
+    state.cursor = -1;
+    $("#qcount").textContent = q ? `${state.matches.size}` : "";
     draw();
   });
 
   $("#q").addEventListener("keydown", (e) => {
     if (e.key !== "Enter") return;
-    const first = state.nodes.find((n) => state.matches.has(n));
-    if (first) { selectNode(first); center(first); }
+    const hits = [...state.matches].sort((a, b) => b.degree - a.degree);
+    if (!hits.length) return;
+    state.cursor = (state.cursor + (e.shiftKey ? -1 : 1) + hits.length) % hits.length;  // Enter 다음, Shift+Enter 이전
+    const node = hits[state.cursor];
+    $("#qcount").textContent = `${state.cursor + 1}/${hits.length}`;
+    state.selected = node;
+    renderInspector();
+    center(node);
   });
 
   document.getElementById("kinds").addEventListener("change", (e) => {

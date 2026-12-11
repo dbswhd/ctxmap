@@ -431,7 +431,7 @@ def render_page() -> bytes:
 <span class="here">ctxmap</span><span class="tag">ui</span>
 <span class="grow"></span>
 <label>레포 <select id="repo" aria-label="레포"></select></label>
-<input id="q" type="search" placeholder="심볼·파일 검색" aria-label="심볼·파일 검색" autocomplete="off" spellcheck="false">
+<span class="search"><input id="q" type="search" placeholder="심볼·파일 검색  /" aria-label="심볼·파일 검색" autocomplete="off" spellcheck="false"><output id="qcount" for="q" aria-live="polite"></output></span>
 <div class="edges" id="kinds" role="group" aria-label="엣지 필터">{kinds}</div>
 <button class="flat" id="reset" type="button">줌 리셋</button>
 </header>
