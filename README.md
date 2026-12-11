@@ -34,7 +34,7 @@ An agent asked "where is `focus_payload` built, and what calls it?" does roughly
 - **`ui`** — the pack the agent gets, in the browser: pick a symbol on the call graph and see its focus pack, token by token.
 - **`stats` / `usage`** — index counters plus how many tokens and milliseconds `map`/`focus`/`find` have actually spent, logged to `.ctxmap/usage.jsonl`; `usage --sessions` groups those calls by the agent conversation a hook recorded.
 - **`handoff`** — a session that is about to be cut short writes `docs/HANDOFF.md` (goal, done, next step, files, decisions, open questions, prohibitions). The next session reads it back with what changed since: staged, uncommitted, untracked and gone files, plus the one line that matters — is the "next step" the note names already in the tree?
-- **`hook`** — one entry point for Claude Code, Codex and Antigravity (`session-start` prints a two-line brief, `stop` auto-writes the note), so no session ends without a note and none starts blind.
+- **`hook`** — one entry point for Claude Code, Codex and Antigravity (`session-start` prints a two-line brief, `stop` auto-writes the note), so no session ends without a note and none starts blind. `hook install` writes those entries into each tool's global config.
 
 Parsing is tree-sitter for Python, JavaScript and TypeScript. Token counting uses `tiktoken`'s `cl100k_base` when it is installed, otherwise a heuristic that stays within about 7% on source code.
 
@@ -174,6 +174,16 @@ ctxmap hook stop --agent antigravity             # Antigravity Stop (stdin JSON)
 Every hook exits 0 and swallows its own errors: a failing hook breaks the agent's session. The payload's `cwd` is pulled up to the repository root, so the note lands in one place whichever subdirectory the agent was working in. Antigravity's `Stop` is skipped while `fullyIdle` is false — the session is not over.
 
 Hooks also record which conversation a run belongs to, in `.ctxmap/session` (`{id, agent, started}`). `usage.record()` adds `session` and `agent` to each line when that file exists and omits both when it does not, so older logs still read; `ctxmap usage` prints one line for the newest session and `--sessions` prints one per session with calls, token sum and time range.
+
+### `hook install`: writing those entries once
+
+```bash
+ctxmap hook install                            # only the agents already installed (~/.claude, ~/.codex, ~/.gemini)
+ctxmap hook install --agent claude --dry-run   # show the paths and keys that would change, write nothing
+ctxmap hook uninstall                          # take the ctxmap entries back out; every other hook stays
+```
+
+A merge, not a rewrite: unrelated keys, hooks and comments survive, every changed file is backed up as `<name>.bak.<timestamp>` and replaced atomically, and a Codex `notify` someone else already set is left alone unless `--force`.
 
 ## How it is put together
 
@@ -360,6 +370,7 @@ ctxmap/
   ctxmap/gitx.py          git log and status, lock-free
   ctxmap/usage.py         .ctxmap/usage.jsonl, append-only, plus .ctxmap/session
   ctxmap/handoff.py       docs/HANDOFF.md: write, read, drift, --auto, --brief, hook entry
+  ctxmap/hooks.py         hook install/uninstall: the three agents' global config files
   ctxmap/mcp_server.py    MCP over stdio
   ctxmap/ui.py            read-only HTTP viewer
   ctxmap/ui_static/       viewer assets, packaged with the module
