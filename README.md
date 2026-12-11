@@ -72,6 +72,8 @@ ctxmap ui    --root ~/src/my-project                       # graph viewer at :87
 
 `map`, `focus` and `find` refresh the index incrementally before answering, so there is no separate indexing step to remember. `ctxmap index` exists for building the index without spending tokens, and `--full` rebuilds it from scratch.
 
+When a multi-file trace leads to a text file without a symbol pack, `ctxmap focus deploy/service.yml:20-35` previews those lines and the file's Git diff within the same token budget. A plain path previews the opening lines. The fallback accepts tracked and non-ignored untracked UTF-8 files. It skips binary files, dotenv files, symlinks and paths outside the repository. Read a single config or document directly.
+
 | Option | Meaning |
 | --- | --- |
 | `--root` | repository root (default `.`) |
@@ -110,11 +112,12 @@ The index is a set of tables, not a server:
 ```sql
 files(path, mtime_ns, size, lang)
 symbols(id, file, name, qualname, kind, start_line, end_line, sig)   -- module | function | class | method
-edges(src_id, dst_name, kind, line)                                   -- calls | imports | inherits | tests
+edges(src_id, dst_name, kind, line, member)                           -- calls | imports | inherits | tests
+alias_calls(src_id, dst_name, dst_module, line)                        -- explicit import bindings
 meta(key, value)                                                      -- entry points, counter cache
 ```
 
-Every file gets one `module` symbol, which is the source of module-level calls and imports. Edges name their destination rather than pointing at a symbol id, because that is what a parser can see; `focus` and `ui` resolve the name (same file first, then the same language family) and say so when a name has several candidates. The index is a cache with `journal_mode=OFF` — if it is damaged, the next run rebuilds it.
+Every file gets one `module` symbol, which is the source of module-level calls and imports. Ordinary edges resolve by name and report competing definitions. When an explicit Python or relative ES named import alias resolves to one local definition, the caller pack labels that call `[import alias]`. The index is a cache with `journal_mode=OFF` and the next run rebuilds it if damaged.
 
 ## What a pack looks like
 

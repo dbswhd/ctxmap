@@ -10,6 +10,7 @@ that `focus` can cut real snippets around call sites.
 from __future__ import annotations
 
 import os
+import posixpath
 import sys
 from dataclasses import dataclass
 
@@ -36,7 +37,7 @@ def detect_lang(path: str) -> str | None:
 
 
 # Bump when extraction rules change: `store.update` rebuilds an index made by another version.
-EXTRACTOR = 3
+EXTRACTOR = 4
 
 
 def family(path: str) -> str:
@@ -132,6 +133,7 @@ class RawEdge:
     kind: str
     line: int
     member: bool = False  # `obj.name()` on an object, not a module: a method, never a top-level function
+    dst_module: str = ""
 
 
 # --------------------------------------------------------------------------- #
@@ -371,6 +373,172 @@ def _js_bases(node, source: bytes) -> list[str]:
     return []
 
 
+_PY_SCOPES = {*_PY_DEFS, "lambda", "list_comprehension", "set_comprehension",
+              "dictionary_comprehension", "generator_expression"}
+_JS_SCOPES = {*_JS_FUNCS, *_JS_FUNC_VALUES, "generator_function", "method_definition"}
+_DEFINITION_NAMES = {*_PY_DEFS, *_JS_FUNCS, "class_declaration", "enum_declaration",
+                     "function_expression", "generator_function", "class"}
+_BINDING_FIELDS = {
+    "assignment": ("left",), "augmented_assignment": ("left",),
+    "named_expression": ("name",), "for_statement": ("left",), "for_in_clause": ("left",),
+    "for_in_statement": ("left",), "variable_declarator": ("name",),
+    "catch_clause": ("parameter",), "arrow_function": ("parameter",),
+}
+_BINDING_PATTERNS = {
+    "parameters", "lambda_parameters", "formal_parameters", "as_pattern_target", "case_pattern",
+    "delete_statement",
+}
+
+
+def _binding_names(node, source: bytes):
+    if node is None or node.type in {"attribute", "member_expression", "subscript", "subscript_expression"}:
+        return
+    if node.type in {"identifier", "type_identifier", "shorthand_property_identifier_pattern", "dotted_name"}:
+        yield _text(node, source).split(".", 1)[0]
+        return
+    pattern_field = {
+        "pair_pattern": "value", "assignment_pattern": "left", "object_assignment_pattern": "left",
+        "default_parameter": "name", "typed_default_parameter": "name",
+        "required_parameter": "pattern", "optional_parameter": "pattern",
+    }.get(node.type)
+    if pattern_field:
+        yield from _binding_names(node.child_by_field_name(pattern_field), source)
+    else:
+        for child in node.named_children:
+            if node.type != "typed_parameter" or child != node.child_by_field_name("type"):
+                yield from _binding_names(child, source)
+
+
+def _scopes(node, root, python: bool):
+    scope_types = _PY_SCOPES if python else _JS_SCOPES
+    current = node.parent
+    while current is not None and current != root:
+        if current.type in scope_types:
+            yield current
+        current = current.parent
+    yield root
+
+
+def _alias_import(node, source: bytes, rel_path: str, python: bool):
+    name = _text(node.child_by_field_name("name"), source)
+    local = _text(node.child_by_field_name("alias"), source)
+    if not name or not local:
+        return None
+    if python:
+        statement = node.parent
+        module_node = statement.child_by_field_name("module_name")
+        module = _text(module_node, source) if module_node else name
+        relative = len(module) - len(module.lstrip("."))
+        parts = posixpath.dirname(rel_path).split("/") if "/" in rel_path else []
+        if relative > len(parts):
+            return None
+        if relative:
+            parts = parts[:len(parts) - relative + 1]
+        else:
+            parts = []
+        module = "/".join(parts + ([module[relative:].replace(".", "/")] if module[relative:] else []))
+        return local, name if module_node else "", module, statement
+    statement = node.parent.parent.parent
+    src = statement.child_by_field_name("source")
+    module = _text(src, source)[1:-1]
+    if not module.startswith(("./", "../")) or any(ch.type == "type" for ch in statement.children + node.children):
+        return None
+    module = posixpath.normpath(posixpath.join(posixpath.dirname(rel_path), module))
+    return local, name, module, statement
+
+
+def _apply_aliases(root, source: bytes, rel_path: str, python: bool, imports: list, calls: list, edges: list[RawEdge]) -> None:
+    # shortcut: only unconditional lexical imports with unambiguous bindings, until a language resolver is available.
+    aliases = {}
+    for node in imports:
+        binding = _alias_import(node, source, rel_path, python)
+        if binding is None:
+            continue
+        local, name, module, statement = binding
+        scope = next(_scopes(statement, root, python))
+        if statement.parent == root or (python and scope.type == "function_definition"
+                                        and statement.parent == scope.child_by_field_name("body")):
+            aliases[scope.id, local] = (name, module, node, statement.end_byte)
+    names = {name for _, name in aliases}
+    if not names or root.has_error:
+        return
+
+    shadowed = set()
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        stack.extend(node.named_children)
+        t = node.type
+        if t in {"aliased_import", "import_specifier", "namespace_import", "import_clause", "dotted_name"}:
+            if t == "import_clause":
+                bindings = [child for child in node.named_children if child.type == "identifier"]
+            elif t == "dotted_name":
+                parent = node.parent
+                bindings = [node] if parent.type in {"import_statement", "import_from_statement"} and (
+                    node != parent.child_by_field_name("module_name")) else []
+            else:
+                bindings = [node.child_by_field_name("alias") or node.child_by_field_name("name")]
+                if t == "namespace_import":
+                    bindings = node.named_children
+        elif t in _DEFINITION_NAMES:
+            bindings = [node.child_by_field_name("name")]
+        elif t in _BINDING_PATTERNS:
+            bindings = [node]
+        elif t in _BINDING_FIELDS:
+            bindings = [node.child_by_field_name(field) for field in _BINDING_FIELDS[t]]
+        elif t in {"global_statement", "nonlocal_statement", "wildcard_import"}:
+            affected = names if t == "wildcard_import" else names.intersection(_binding_names(node, source))
+            for scope in _scopes(node, root, python):
+                shadowed.update((scope.id, name) for name in affected)
+            continue
+        else:
+            continue
+        for target in bindings:
+            for local in names.intersection(_binding_names(target, source)):
+                scope = next(_scopes(node, root, python))
+                if t in {"function_expression", "generator_function", "arrow_function"}:
+                    scope = node
+                key = scope.id, local
+                if key not in aliases or aliases[key][2] != node:
+                    shadowed.add(key)
+                if t == "named_expression" and scope.type.endswith("comprehension"):
+                    shadowed.update((outer.id, local) for outer in _scopes(scope, root, python))
+
+    for index, owner, call in calls:
+        fn = call.child_by_field_name("function") or call.child_by_field_name("constructor")
+        if fn is None:
+            continue
+        if fn.type in {"identifier", "type_identifier"}:
+            local, member = _text(fn, source), ""
+        elif python and fn.type == "attribute":
+            receiver = fn.child_by_field_name("object")
+            if receiver is None or receiver.type != "identifier":
+                continue
+            local, member = _text(receiver, source), _text(fn.child_by_field_name("attribute"), source)
+        else:
+            continue
+        if local not in names:
+            continue
+        # Class locals do not enclose Python method bodies.
+        function_seen = False
+        for scope in _scopes(call, root, python):
+            if python and scope.type == "class_definition" and function_seen:
+                continue
+            function_seen |= scope.type in {"function_definition", "lambda"}
+            key = scope.id, local
+            if key in shadowed:
+                break
+            if key in aliases:
+                name, module, _, after = aliases[key]
+                if bool(name) != bool(member) and (not python or call.start_byte >= after):
+                    edge = RawEdge(owner, name or member, "calls", call.start_point[0] + 1, dst_module=module)
+                    if index is None:
+                        edges.append(edge)
+                    else:
+                        edges[index] = edge
+                break
+
+
 # --------------------------------------------------------------------------- #
 # entry point
 # --------------------------------------------------------------------------- #
@@ -408,6 +576,7 @@ def extract(source: bytes, lang: str, rel_path: str) -> tuple[list[RawSymbol], l
 
     edges: list[RawEdge] = []
     bound: set[str] = set()  # imported names seen so far: `json.loads()` is a module call, not a method
+    aliases, calls = [], []
 
     def walk(node, stack: list[int]) -> None:
         idx = index_of.get(node.id)
@@ -419,6 +588,7 @@ def extract(source: bytes, lang: str, rel_path: str) -> tuple[list[RawSymbol], l
         if lang == "python":
             if t == "call":
                 nm, member = _py_callee(node, source, bound)
+                calls.append((len(edges) if nm else None, owner, node))
                 if nm:
                     edges.append(RawEdge(owner, nm, "calls", row + 1, member))
             elif t in ("import_statement", "import_from_statement"):
@@ -432,6 +602,7 @@ def extract(source: bytes, lang: str, rel_path: str) -> tuple[list[RawSymbol], l
             if t in ("call_expression", "new_expression"):
                 nm, member = _js_callee(node, source, bound)
                 if nm:
+                    calls.append((len(edges), owner, node))
                     edges.append(RawEdge(owner, nm, "calls", row + 1, member))
             elif t == "import_statement":
                 bound.update(_js_bound(node, source))
@@ -443,10 +614,14 @@ def extract(source: bytes, lang: str, rel_path: str) -> tuple[list[RawSymbol], l
             elif t == "class_declaration":
                 for b in _js_bases(node, source):
                     edges.append(RawEdge(idx if idx is not None else owner, b, "inherits", row + 1))
+        if t in {"aliased_import", "import_specifier"} and node.child_by_field_name("alias") is not None:
+            aliases.append(node)
         for ch in node.children:
             walk(ch, stack)
         if idx is not None:
             stack.pop()
 
     walk(root, [])
+    if aliases:
+        _apply_aliases(root, source, rel_path, lang == "python", aliases, calls, edges)
     return symbols, edges

@@ -20,6 +20,8 @@ INSTRUCTIONS = (
     "Read or sed -n for one small file or single function whose place you already know. "
     "Never re-read what ctxmap returned: a body from ctxmap_focus or ctxmap_find is already read, "
     "so do not open it again with Read, sed or grep. "
+    "Use Read first for a single config or document. "
+    "Use the text preview and diff for broader traces. "
     "Other languages (Swift, Go, ...) are not indexed: read those directly."
 )
 
@@ -41,7 +43,7 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "target": {"type": "string", "description": "symbol name, qualname or file path"},
+                "target": {"type": "string", "description": "symbol name, qualname, file path or path:start-end"},
                 "root": {"type": "string", "default": "."},
                 "budget": {"type": "integer", "default": 1800},
             },

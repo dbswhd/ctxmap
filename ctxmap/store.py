@@ -3,7 +3,8 @@
 Tables (as specified):
   files(path, mtime_ns, size, lang)
   symbols(id, file, name, qualname, kind, start_line, end_line, sig)
-  edges(src_id, dst_name, kind, line)      kind in calls | imports | inherits | tests
+  edges(src_id, dst_name, kind, line, member)   kind in calls | imports | inherits | tests
+  alias_calls(src_id, dst_name, dst_module, line)
 
 The index is refreshed right before a query: `git ls-files --cached --others
 --exclude-standard` gives the tracked set plus the new files that are not
@@ -53,6 +54,16 @@ CREATE INDEX IF NOT EXISTS idx_edges_dst ON edges(dst_name, kind);
 CREATE INDEX IF NOT EXISTS idx_edges_src ON edges(src_id, kind);
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 """
+ALIAS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS alias_calls(
+    src_id INTEGER NOT NULL,
+    dst_name TEXT NOT NULL,
+    dst_module TEXT NOT NULL,
+    line INTEGER NOT NULL,
+    UNIQUE(src_id, dst_name, dst_module, line)
+);
+CREATE INDEX IF NOT EXISTS idx_alias_calls_dst ON alias_calls(dst_name);
+"""
 
 GENERATION = 0  # bumped on every update so downstream caches can invalidate
 
@@ -67,6 +78,10 @@ def db_path(root: str | os.PathLike) -> Path:
     return Path(root).resolve() / ".ctxmap" / "index.db"
 
 
+def has_alias_index(conn: sqlite3.Connection) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='alias_calls'").fetchone() is not None
+
+
 def connect(root: str | os.PathLike) -> sqlite3.Connection:
     path = db_path(root)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -79,6 +94,10 @@ def connect(root: str | os.PathLike) -> sqlite3.Connection:
         conn.commit()
     elif "member" not in {r[1] for r in conn.execute("PRAGMA table_info(edges)")}:
         conn.execute("ALTER TABLE edges ADD COLUMN member INTEGER NOT NULL DEFAULT 0")  # index from before v2
+    if not has_alias_index(conn):
+        conn.executescript(ALIAS_SCHEMA)
+        conn.execute("DELETE FROM meta WHERE key='extractor'")
+        conn.commit()
     # The index is a rebuildable cache: trade crash durability for speed.
     conn.execute("PRAGMA journal_mode=OFF")
     conn.execute("PRAGMA synchronous=OFF")
@@ -150,6 +169,7 @@ def update(root: str | os.PathLike, conn: sqlite3.Connection, full: bool = False
         conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('extractor', ?)", (str(langs.EXTRACTOR),))
     if full:
         conn.execute("DELETE FROM edges")
+        conn.execute("DELETE FROM alias_calls")
         conn.execute("DELETE FROM symbols")
         conn.execute("DELETE FROM files")
         conn.execute("DELETE FROM sqlite_sequence WHERE name='symbols'")
@@ -177,6 +197,7 @@ def update(root: str | os.PathLike, conn: sqlite3.Connection, full: bool = False
         ids = [r[0] for r in conn.execute("SELECT id FROM symbols WHERE file=?", (rel,))]
         if ids:
             conn.executemany("DELETE FROM edges WHERE src_id=?", [(i,) for i in ids])
+            conn.executemany("DELETE FROM alias_calls WHERE src_id=?", [(i,) for i in ids])
         conn.execute("DELETE FROM symbols WHERE file=?", (rel,))
         conn.execute("DELETE FROM files WHERE path=?", (rel,))
         conn.execute("DELETE FROM meta WHERE key = ?", (f"entry:{rel}",))
@@ -208,13 +229,19 @@ def update(root: str | os.PathLike, conn: sqlite3.Connection, full: bool = False
                 for i, s in enumerate(syms)
             ],
         )
-        rows = []
+        rows, aliases = [], []
         for e in edges:
             src = ids[e.src] if 0 <= e.src < len(ids) else (ids[0] if ids else None)
             if src is not None:
-                rows.append((src, e.dst_name, e.kind, e.line, int(e.member)))
+                if e.dst_module:
+                    aliases.append((src, e.dst_name, e.dst_module, e.line))
+                else:
+                    rows.append((src, e.dst_name, e.kind, e.line, int(e.member)))
         conn.executemany(
             "INSERT OR IGNORE INTO edges(src_id, dst_name, kind, line, member) VALUES(?,?,?,?,?)", rows
+        )
+        conn.executemany(
+            "INSERT OR IGNORE INTO alias_calls(src_id, dst_name, dst_module, line) VALUES(?,?,?,?)", aliases
         )
         conn.execute(
             "INSERT OR REPLACE INTO files(path, mtime_ns, size, lang) VALUES(?,?,?,?)",
@@ -226,7 +253,7 @@ def update(root: str | os.PathLike, conn: sqlite3.Connection, full: bool = False
             conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?, '1')", (f"entry:{rel}",))
 
     rebuilt_tests = 0
-    if changed or removed:
+    if changed or removed or full:
         rebuilt_tests = _link_tests(conn)
         counts = recount(conn)
     else:
@@ -255,6 +282,8 @@ def recount(conn: sqlite3.Connection) -> dict[str, int]:
     symbols = conn.execute("SELECT COUNT(*) FROM symbols WHERE kind<>'module'").fetchone()[0]
     modules = conn.execute("SELECT COUNT(*) FROM symbols WHERE kind='module'").fetchone()[0]
     edges = conn.execute("SELECT COUNT(*) FROM edges").fetchone()[0]
+    if has_alias_index(conn):
+        edges += conn.execute("SELECT COUNT(*) FROM alias_calls").fetchone()[0]
     counts = {"files": files, "symbols": symbols, "modules": modules, "edges": edges}
     conn.executemany(
         "INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)",

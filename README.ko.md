@@ -73,6 +73,8 @@ ctxmap ui    --root ~/src/my-project                       # :8765 에서 그래
 
 `map`/`focus`/`find`는 **쿼리 직전에 자동으로 증분 갱신**한다. 별도 `index` 호출은 필요 없다. 토큰을 쓰지 않고 색인만 만들고 싶으면 `ctxmap index`, 처음부터 다시 만들려면 `--full`이다.
 
+여러 파일을 추적하다 심볼 색인이 없는 텍스트 파일에 닿으면 `ctxmap focus deploy/service.yml:20-35`로 해당 줄과 Git 변경분을 같은 토큰 예산 안에서 볼 수 있다. 경로만 넘기면 앞부분을 보여준다. Git이 추적하거나 무시하지 않는 UTF-8 파일만 사용하며 바이너리, dotenv, 심볼릭 링크, 레포 밖 경로는 제외한다. 설정이나 문서 하나만 읽을 때는 직접 읽는다.
+
 | 옵션 | 의미 |
 | --- | --- |
 | `--root` | 저장소 루트 (기본 `.`) |
@@ -110,12 +112,13 @@ flowchart LR
 ```sql
 files(path, mtime_ns, size, lang)
 symbols(id, file, name, qualname, kind, start_line, end_line, sig)   -- kind: module|function|class|method
-edges(src_id, dst_name, kind, line)                                   -- kind: calls|imports|inherits|tests
+edges(src_id, dst_name, kind, line, member)                           -- kind: calls|imports|inherits|tests
+alias_calls(src_id, dst_name, dst_module, line)                        -- 명시적 import 연결
 meta(key, value)                                                      -- 엔트리포인트 플래그, 카운트 캐시
 ```
 
 * 파일마다 `module` 심볼을 하나 두고, 모듈 수준 호출/임포트의 `src_id`로 쓴다.
-* 엣지는 목적지를 이름으로 든다. 파서가 볼 수 있는 것이 이름뿐이라서다. `focus`와 `ui`가 그 이름을 같은 파일 → 같은 언어 계열 순으로 해석하고, 후보가 여럿이면 그렇다고 알린다.
+* 일반 호출은 이름으로 연결하고 정의 후보가 여럿이면 표시한다. 명시적인 Python import나 상대 경로 ES named import의 별칭이 레포 내 정의 하나로 해석되면 호출부에 `[import alias]`를 표시한다.
 * 메서드 호출(`obj.x()`, 모듈 호출 `json.x()`은 제외)은 메서드에만 잇는다. 같은 파일에서는 호출한 쪽의 클래스가 먼저이고, 다른 파일의 여러 클래스가 `x`를 정의하면 선을 긋지 않는다. 테스트 파일의 가짜 클래스는 테스트에서 부를 때만 후보다.
 * 내장 컨테이너·문자열 메서드(`d.get()`, `items`, `append`, `join`, JS `map`, `push` 등)는 `self`/`this`나 import한 모듈에 붙은 게 아니면 호출로 기록하지 않는다. `get`을 정의한 클래스 하나에 `dict.get` 호출이 몰리지 않게 하려는 것이다. 이 규칙이 바뀌면 다음 `ctxmap map`이 색인을 처음부터 다시 만든다.
 * 인덱스는 `journal_mode=OFF`인 캐시다. 깨지면 다음 실행이 통째로 다시 만든다.
