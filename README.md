@@ -32,7 +32,7 @@ An agent asked "where is `focus_payload` built, and what calls it?" does roughly
 - **`find`** — a text search (ripgrep, `git grep`, or a plain Python scan) regrouped by symbol, so the hits arrive with their owners, callers, tests and two hops of downstream instead of as raw lines.
 - **`serve`** — the same three operations as MCP tools (`ctxmap_map`, `ctxmap_focus`, `ctxmap_find`) over stdio, no SDK dependency, plus `handoff_read` / `handoff_write` so a session that ends inside an MCP client still reads the last note and leaves its own.
 - **`ui`** — the pack the agent gets, in the browser: pick a symbol on the call graph and see its focus pack, token by token.
-- **`stats` / `usage`** — index counters plus how many tokens and milliseconds `map`/`focus`/`find` have actually spent, logged to `.ctxmap/usage.jsonl`; `usage --sessions` groups those calls by the agent conversation a hook recorded.
+- **`stats` / `usage`** — index counters plus how many tokens and milliseconds `map`/`focus`/`find` have actually spent, logged to `.ctxmap/usage.jsonl`; `usage --sessions` groups those calls by the agent conversation a hook recorded and adds what Claude Code's own logs say each request's context really was (`--all-repos`, `--since`, `--json`).
 - **`handoff`** — a session that is about to be cut short writes `docs/HANDOFF.md` (goal, done, next step, files, decisions, open questions, prohibitions). The next session reads it back with what changed since: staged, uncommitted, untracked and gone files, plus the one line that matters — is the "next step" the note names already in the tree?
 - **`hook`** — one entry point for Claude Code, Codex and Antigravity (`session-start` prints a two-line brief, `stop` auto-writes the note), so no session ends without a note and none starts blind. `hook install` writes those entries into each tool's global config.
 
@@ -174,6 +174,25 @@ ctxmap hook stop --agent antigravity             # Antigravity Stop (stdin JSON)
 Every hook exits 0 and swallows its own errors: a failing hook breaks the agent's session. The payload's `cwd` is pulled up to the repository root, so the note lands in one place whichever subdirectory the agent was working in. Antigravity's `Stop` is skipped while `fullyIdle` is false — the session is not over.
 
 Hooks also record which conversation a run belongs to, in `.ctxmap/session` (`{id, agent, started}`). `usage.record()` adds `session` and `agent` to each line when that file exists and omits both when it does not, so older logs still read; `ctxmap usage` prints one line for the newest session and `--sessions` prints one per session with calls, token sum and time range.
+
+The other half of `--sessions` comes from Claude Code itself: `.ctxmap/usage.jsonl` knows what ctxmap handed over, only `~/.claude/projects/<root with dashes>/*.jsonl` knows how large the context of each request then was. Those logs are read, never written (`--claude-dir` or `CTXMAP_CLAUDE_PROJECTS` to point elsewhere), `requestId` deduped because one request is written more than once, subagent turns (`isSidechain`) counted apart, and a request's context read as `input + cache_creation + cache_read`. The report is the number that decides when a session must be cut: the over-150k requests, the share of all context tokens they hold, and five buckets.
+
+```
+$ ctxmap usage --root ~/src/my-project --sessions
+usage       3 calls · avg 90 tok · avg 535 ms (cli 3)
+sessions    1 · 3 calls · 270 tok
+claude      1 session · 7 requests · avg 182,229 tok/request (median 88,800)
+claude      subagent 1 request · 214k tok - outside the buckets below
+claude      over 150k  3 requests (42.9%) · 86.4% of 1.3M context tokens
+claude ctx       ~50k      3 ( 42.9%) ·     84k tok
+              50~150k      1 ( 14.3%) ·     89k tok
+             150~300k      2 ( 28.6%) ·    402k tok
+             300~600k      0 (  0.0%) ·       0 tok
+                600k~      1 ( 14.3%) ·    701k tok
+claude last 2026-12-10T09:00 · session-aaa · 7 req · avg 182,229 tok
+```
+
+`--all-repos` replaces this repository's folder with every project on the machine, `--since YYYY-MM-DD` keeps sessions that started on or after a date, and `--json` carries the whole report (`buckets`, `projects`, `latest`) for a script. A missing directory, 400+ files or a torn last JSONL line all end as a smaller number with one line saying so, never as a traceback.
 
 ### `hook install`: writing those entries once
 
@@ -368,13 +387,13 @@ ctxmap/
   ctxmap/find.py          ripgrep / git grep / python search, grouping and ranking
   ctxmap/render.py        token counting and budget trimming
   ctxmap/gitx.py          git log and status, lock-free
-  ctxmap/usage.py         .ctxmap/usage.jsonl, append-only, plus .ctxmap/session
+  ctxmap/usage.py         .ctxmap/usage.jsonl, append-only, plus .ctxmap/session and Claude's logs
   ctxmap/handoff.py       docs/HANDOFF.md: write, read, drift, --auto, --brief, hook entry
   ctxmap/hooks.py         hook install/uninstall: the three agents' global config files
   ctxmap/mcp_server.py    MCP over stdio
   ctxmap/ui.py            read-only HTTP viewer
   ctxmap/ui_static/       viewer assets, packaged with the module
-  tests/                  pytest, 168 tests
+  tests/                  pytest, 202 tests
   samples/                real output from a demo project, plus the script that makes it
   docs/                   preview images and the script that draws them
   bench.py                measurement script

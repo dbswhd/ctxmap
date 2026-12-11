@@ -32,7 +32,7 @@
 4. **`find`** — 문자열 검색 결과를 **심볼 단위로 묶어** 소스·호출자·테스트·다운스트림까지 1,800토큰 안에.
 5. **`serve`** — 같은 세 가지를 MCP 도구(`ctxmap_map`·`ctxmap_focus`·`ctxmap_find`)로 stdio에 노출하고, MCP 클라이언트 안에서 세션을 끊는 경우를 위해 `handoff_read`·`handoff_write`도 함께 내보낸다. SDK 의존성은 없다.
 6. **`ui`** — 같은 색인을 브라우저에서 그래프로 보는 읽기 전용 뷰어. `mode=ro`로만 읽고 아무것도 쓰지 않는다.
-7. **사용 기록** — `map`/`focus`/`find`가 실행될 때마다 `.ctxmap/usage.jsonl`에 출력 토큰·소요 시간을 남기고, `stats`가 명령별 횟수와 평균을 함께 보여 준다(인덱스를 재구축해도 기록은 남는다). 후크가 남긴 `.ctxmap/session`이 있으면 어느 에이전트 대화의 호출인지도 함께 적히고, `ctxmap usage --sessions`가 세션별로 묶는다.
+7. **사용 기록** — `map`/`focus`/`find`가 실행될 때마다 `.ctxmap/usage.jsonl`에 출력 토큰·소요 시간을 남기고, `stats`가 명령별 횟수와 평균을 함께 보여 준다(인덱스를 재구축해도 기록은 남는다). 후크가 남긴 `.ctxmap/session`이 있으면 어느 에이전트 대화의 호출인지도 함께 적히고, `ctxmap usage --sessions`가 세션별로 묶는 데다 Claude Code 자신의 로그에서 요청당 컨텍스트와 150k 초과 비중까지 읽어 붙인다.
 8. **`handoff`** — 세션을 끊기 전에 `docs/HANDOFF.md`(목표·지금까지·다음 한 수·건드린 파일·정한 것·열린 것·금지)를 남기고, 다음 세션이 그 뒤로 무엇이 움직였는지(커밋·미커밋·새 파일·없어진 파일)와 **"다음 한 수"가 이미 되어 있는지**를 한 번에 본다.
 9. **`hook`** — Claude Code·Codex·Antigravity가 같은 노트를 읽고 쓰는 단일 진입점(`session-start`는 두 줄 브리프, `stop`은 자동 작성). 세션이 노트 없이 끝나거나 눈먼 채로 시작하지 않는다. `hook install`이 그 항목을 세 도구의 전역 설정에 써 넣는다.
 
@@ -300,6 +300,27 @@ usage       8 calls · avg 446 tok · avg 306 ms (cli 8)
   find       2 runs · avg    716 tok · avg   181 ms
 ```
 
+### `--sessions` — 에이전트 로그까지 합치기
+
+`--sessions`는 ctxmap 호출만으로는 알 수 없는 것을 Claude Code의 세션 로그(`~/.claude/projects/<경로의 /를 -로 바꾼 이름>/*.jsonl`)에서 채운다. `requestId` 기준으로 중복을 지우고(같은 요청이 여러 줄로 기록된다), 서브에이전트(`isSidechain`) 턴은 따로 세며, 요청의 컨텍스트를 `input + cache_creation + cache_read`로 읽는다. 남는 숫자는 세션을 언제 끊어야 하는지를 정하는 쪽이다 — 150k를 넘긴 요청 수와 그들이 모든 컨텍스트 토큰에서 차지하는 비중, 그리고 다섯 구간 분포.
+
+```
+$ ctxmap usage --root ~/src/my-project --sessions
+usage       3 calls · avg 90 tok · avg 535 ms (cli 3)
+sessions    1 · 3 calls · 270 tok
+claude      1 session · 7 requests · avg 182,229 tok/request (median 88,800)
+claude      subagent 1 request · 214k tok - outside the buckets below
+claude      over 150k  3 requests (42.9%) · 86.4% of 1.3M context tokens
+claude ctx       ~50k      3 ( 42.9%) ·     84k tok
+              50~150k      1 ( 14.3%) ·     89k tok
+             150~300k      2 ( 28.6%) ·    402k tok
+             300~600k      0 (  0.0%) ·       0 tok
+                600k~      1 ( 14.3%) ·    701k tok
+claude last 2026-12-10T09:00 · session-aaa · 7 req · avg 182,229 tok
+```
+
+`--all-repos`는 이 저장소 폴더 대신 그 기계의 모든 프로젝트를 모으고, `--since YYYY-MM-DD`는 그날 이후 시작한 세션만 남긴다. `--claude-dir`·`CTXMAP_CLAUDE_PROJECTS`로 로그 위치를 바꿀 수 있다. 폴더가 없거나, 파일이 400개를 넘거나, 마지막 jsonl 줄이 쓰다 만 상태여도 오류 대신 한 줄 설명과 더 작은 숫자로 끝난다.
+
 ## 세션 인수인계 — `handoff`와 `hook`
 
 긴 세션이 돈을 먹는다. 한 Claude Code 워크플로 실측에서 150k 토큰을 넘긴 세션이 전체 요청의 35%인데 컨텍스트 토큰의 89%를 썼다. `ctxmap handoff`는 세션을 끊는 값을 싸게 만들고, 다음 세션을 정직하게 시작시킨다.
@@ -512,13 +533,13 @@ ctxmap/
   ctxmap/find.py          rg/git/python 검색, 심볼 그룹핑·랭킹, find 페이로드
   ctxmap/render.py        토큰 계수·예산 절단
   ctxmap/gitx.py          git log·status 조회
-  ctxmap/usage.py         .ctxmap/usage.jsonl 사용 기록(append)·집계, .ctxmap/session
+  ctxmap/usage.py         .ctxmap/usage.jsonl 사용 기록(append)·집계, .ctxmap/session, Claude 세션 로그
   ctxmap/handoff.py       docs/HANDOFF.md: 쓰기·읽기·움직임·--auto·--brief·후크 진입점
   ctxmap/hooks.py         hook install/uninstall: 세 도구 전역 설정 병합·백업·복원
   ctxmap/mcp_server.py    stdio JSON-RPC MCP 서버 (map/focus/find) + `instructions`
   ctxmap/ui.py            `ctxmap ui`: 읽기 전용 HTTP 뷰어(색인 펼치기·노드 고르기)
   ctxmap/ui_static/       뷰어 정적 자산 ctxmap.js·ctxmap.css (패키지에 포함)
-  tests/                  pytest 168개 (증분·tests 엣지·예산·추출·MCP·find·백엔드·미추적·작업트리·downstream 본문·유틸 필터·사용 기록·UI)
+  tests/                  pytest 202개 (증분·tests 엣지·예산·추출·MCP·find·백엔드·미추적·작업트리·downstream 본문·유틸 필터·사용 기록·Claude 로그·UI)
   bench.py                실측 스크립트
   samples/                데모 프로젝트에서 뽑은 실제 출력 3개 + 재생성 스크립트
   docs/                   미리보기 이미지 2장 + 재생성 스크립트

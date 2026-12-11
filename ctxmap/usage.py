@@ -12,6 +12,13 @@ belongs to; when it exists, every record also carries `session` and `agent`, whi
 is what lets `ctxmap usage --sessions` total a conversation instead of a process.
 A missing or unreadable session file drops both fields, so old logs still read.
 
+With `--sessions` the picture is completed from the other side: Claude Code's own
+logs (`~/.claude/projects/<encoded-root>/*.jsonl`) say how large the context of
+each request actually was, which is the number that decides when a session has to
+be cut short.  `claude_usage()` aggregates them - `requestId` deduped, sidechains
+counted apart, five context buckets - and never raises: no directory, a broken
+line or a gigabyte of log all end as a smaller number, not an exception.
+
 Nothing here may break a query: a read-only checkout, a full disk or a garbled
 line is swallowed (`CTXMAP_NO_LOG=1` switches logging off entirely, which is
 what a benchmark wants when it compares wall-clock time).
@@ -20,6 +27,7 @@ from __future__ import annotations
 
 import json
 import os
+import statistics
 from datetime import datetime
 from pathlib import Path
 
@@ -224,3 +232,270 @@ def sessions(rows: list[dict], only: str = "") -> dict:
         "tokens": sum(g["tokens"] for g in ordered),
         "list": ordered,
     }
+
+
+# --------------------------------------------------------------------------- #
+# Claude Code's own session logs: how big the context of a request really was
+# --------------------------------------------------------------------------- #
+# `.ctxmap/usage.jsonl` knows what ctxmap returned; only the agent's transcript
+# knows what the agent then had in front of it.  A request's context is what it
+# sent back to the model - input + the two cache columns - and that is the number
+# that runs into the window, not the size of any one tool result.
+CLAUDE_ENV = "CTXMAP_CLAUDE_PROJECTS"
+CLAUDE_LIMIT = 150_000  # "over" in the report: past this a request is paying for a window it rarely needs
+CLAUDE_BUCKETS = (
+    ("~50k", 0, 50_000),
+    ("50~150k", 50_000, 150_000),
+    ("150~300k", 150_000, 300_000),
+    ("300~600k", 300_000, 600_000),
+    ("600k~", 600_000, float("inf")),
+)
+CLAUDE_MAX_FILES = 400  # a year of logs is still one report: newest files first
+
+
+def claude_dir(override: str = "") -> Path:
+    """`--claude-dir`, else `CTXMAP_CLAUDE_PROJECTS`, else Claude Code's own default."""
+    raw = (override or os.environ.get(CLAUDE_ENV, "")).strip()
+    return Path(os.path.expanduser(raw)) if raw else Path.home() / ".claude" / "projects"
+
+
+def project_key(root: str | os.PathLike) -> str:
+    """Claude Code names a project folder after the path with its separators replaced:
+    `/Users/me/proj` -> `-Users-me-proj`."""
+    text = str(Path(root).resolve())
+    return text.replace(os.sep, "-").replace("/", "-")
+
+
+def _int(value) -> int:
+    """Log fields are whatever the writer put there; anything odd counts as 0."""
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def claude_session(path: Path) -> dict | None:
+    """One `*.jsonl` file -> what it cost, or None when it holds no request.
+
+    A request is an assistant message carrying `usage`.  The same message is written
+    more than once (a retry, a tool round trip continuing the same request), so
+    `requestId` is the unit: the first line wins and the rest are counted as
+    duplicates.  Subagent turns (`isSidechain`) are counted on their own - they share
+    the window but do not describe the conversation's growth.
+    """
+    out = {
+        "id": path.stem,
+        "project": path.parent.name,
+        "start": "",
+        "end": "",
+        "requests": 0,
+        "sidechain_requests": 0,
+        "duplicates": 0,
+        "broken": 0,
+        "context": 0,
+        "sidechain_context": 0,
+        "output": 0,
+        "cache_read": 0,
+        "contexts": [],
+        "sidechain_contexts": [],
+    }
+    seen: set[str] = set()
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            out["broken"] += 1  # a half-written last line is normal
+            continue
+        if not isinstance(row, dict):
+            out["broken"] += 1
+            continue
+        try:
+            _read_claude_row(row, out, seen)
+        except (TypeError, ValueError, AttributeError, KeyError):
+            out["broken"] += 1  # a shape nobody expected: skip the line, keep the session
+    if not out["requests"] and not out["sidechain_requests"]:
+        return None
+    return out
+
+
+def _read_claude_row(row: dict, out: dict, seen: set[str]) -> None:
+    """One parsed line into the session totals, or nothing when it carries no request."""
+    ts = row.get("timestamp")
+    if isinstance(ts, str) and ts:
+        out["start"] = out["start"] or ts
+        out["end"] = ts
+    message = row.get("message")
+    if not isinstance(message, dict) or message.get("role") != "assistant":
+        return
+    usage = message.get("usage")
+    if not isinstance(usage, dict) or not usage:
+        return
+    request = row.get("requestId") or message.get("id") or ""
+    if isinstance(request, str) and request:
+        if request in seen:
+            out["duplicates"] += 1
+            return
+        seen.add(request)
+    context = sum(
+        _int(usage.get(key))
+        for key in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+    )
+    side = bool(row.get("isSidechain"))
+    out["sidechain_requests" if side else "requests"] += 1
+    out["sidechain_context" if side else "context"] += context
+    out["cache_read"] += _int(usage.get("cache_read_input_tokens"))
+    out["output"] += _int(usage.get("output_tokens"))
+    out["sidechain_contexts" if side else "contexts"].append(context)
+
+
+def _claude_files(folder: Path) -> list[Path]:
+    try:
+        return sorted(folder.glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
+    except OSError:
+        return []
+
+
+def _dedupe(sessions: list[dict]) -> tuple[list[dict], int]:
+    """The same session copied into a second file is one session, not two: the
+    signature is everything a copy would share."""
+    seen: set[tuple] = set()
+    kept: list[dict] = []
+    for session in sessions:
+        key = (session["start"], session["end"], session["requests"], session["cache_read"], session["output"])
+        if session["start"] and key in seen:
+            continue
+        seen.add(key)
+        kept.append(session)
+    return kept, len(sessions) - len(kept)
+
+
+def _mean(values: list[int]) -> int:
+    return round(_avg([int(v) for v in values]))
+
+
+def _median(values: list[int]) -> int:
+    try:
+        return int(statistics.median(values)) if values else 0
+    except (statistics.StatisticsError, TypeError):
+        return 0
+
+
+def _share(part: int, whole: int) -> float:
+    return round(part / whole * 100, 1) if whole else 0.0
+
+
+def claude_usage(root: str | os.PathLike = ".", *, claude_dir_override: str = "",
+                 all_repos: bool = False, since: str = "") -> dict:
+    """Totals for the Claude logs a `usage --sessions` run reads.
+
+    Scope is the project folder that encodes `root` unless `all_repos`, so one
+    repository's history is not mixed with every other one on the machine.
+    """
+    base = claude_dir(claude_dir_override)
+    key = project_key(root)
+    report: dict = {
+        "dir": str(base),
+        "scope": "all" if all_repos else key,
+        "available": base.is_dir(),
+        "files": 0,
+        "files_total": 0,
+        "sessions": 0,
+        "dropped": 0,
+        "broken": 0,
+        "duplicates": 0,
+        "requests": 0,
+        "sidechain_requests": 0,
+        "context": 0,
+        "sidechain_context": 0,
+        "avg_context": 0,
+        "median_context": 0,
+        "max_context": 0,
+        "over": 0,
+        "over_requests_pct": 0.0,
+        "over_context_pct": 0.0,
+        "buckets": [],
+        "projects": [],
+        "latest": None,
+        "since": since,
+    }
+    if not report["available"]:
+        return report
+    try:
+        targets = sorted(base.iterdir()) if all_repos else [base / key]
+    except OSError:
+        targets = []
+    paths = [path for folder in targets if folder.is_dir() for path in _claude_files(folder)]
+    report["files_total"] = len(paths)
+    paths = paths[:CLAUDE_MAX_FILES]
+    report["files"] = len(paths)
+    sessions = [s for s in (claude_session(p) for p in paths) if s]
+    if since:
+        sessions = [s for s in sessions if s["start"][:10] >= since]
+    sessions, dropped = _dedupe(sessions)
+    report["dropped"] = dropped
+    report["sessions"] = len(sessions)
+    report["broken"] = sum(s["broken"] for s in sessions)
+    report["duplicates"] = sum(s["duplicates"] for s in sessions)
+    report["requests"] = sum(s["requests"] for s in sessions)
+    report["sidechain_requests"] = sum(s["sidechain_requests"] for s in sessions)
+    report["context"] = sum(s["context"] for s in sessions)
+    report["sidechain_context"] = sum(s["sidechain_context"] for s in sessions)
+    contexts = [c for s in sessions for c in s["contexts"]]
+    over = [c for c in contexts if c > CLAUDE_LIMIT]
+    report["avg_context"] = _mean(contexts)
+    report["median_context"] = _median(contexts)
+    report["max_context"] = max(contexts) if contexts else 0
+    report["over"] = len(over)
+    report["over_requests_pct"] = _share(len(over), len(contexts))
+    report["over_context_pct"] = _share(sum(over), sum(contexts))
+    report["buckets"] = []
+    for label, lo, hi in CLAUDE_BUCKETS:
+        picked = [c for c in contexts if lo <= c < hi]
+        report["buckets"].append(
+            {
+                "label": label,
+                "requests": len(picked),
+                "context": sum(picked),
+                "requests_pct": _share(len(picked), len(contexts)),
+                "context_pct": _share(sum(picked), sum(contexts)),
+            }
+        )
+    by_project: dict[str, dict] = {}
+    for session in sessions:
+        group = by_project.setdefault(
+            session["project"], {"name": session["project"], "sessions": 0, "requests": 0, "contexts": []}
+        )
+        group["sessions"] += 1
+        group["requests"] += session["requests"]
+        group["contexts"].extend(session["contexts"])
+    report["projects"] = sorted(
+        (
+            {
+                "name": g["name"],
+                "sessions": g["sessions"],
+                "requests": g["requests"],
+                "avg_context": _mean(g["contexts"]),
+                "context": sum(g["contexts"]),
+            }
+            for g in by_project.values()
+        ),
+        key=lambda g: g["context"],
+        reverse=True,
+    )
+    newest = max(sessions, key=lambda s: s["start"] or "", default=None)
+    if newest:
+        report["latest"] = {
+            "id": newest["id"],
+            "project": newest["project"],
+            "start": newest["start"],
+            "requests": newest["requests"],
+            "avg_context": _mean(newest["contexts"]),
+        }
+    return report
