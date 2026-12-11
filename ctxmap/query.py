@@ -7,6 +7,7 @@ neighbours, then tests, then depth-2 context.
 """
 from __future__ import annotations
 
+import re
 import sqlite3
 from pathlib import Path
 
@@ -523,6 +524,56 @@ def _def_of(conn: sqlite3.Connection, name: str, prefer_file: str, member: bool 
     return langs.pick_definition(rows, prefer_file, member=member)
 
 
+def _alias_definition(conn: sqlite3.Connection, name: str, module: str, family: str) -> dict | None:
+    if family == "python":
+        paths = [module + ext for ext in (".py", ".pyi", "/__init__.py", "/__init__.pyi")]
+    elif langs.detect_lang(module):
+        paths = [module] if langs.family(module) == family else []
+    else:
+        paths = [module + suffix + ext for suffix in ("", "/index")
+                 for ext, lang in langs.LANG_BY_EXT.items() if lang != "python"]
+    if not paths:
+        return None
+    placeholders = ",".join("?" * len(paths))
+    files = conn.execute(f"SELECT path FROM files WHERE path IN ({placeholders})", paths).fetchall()
+    if len(files) != 1:
+        return None
+    defs = conn.execute(
+        "SELECT * FROM symbols WHERE file=? AND qualname=? AND kind<>'module' LIMIT 2",
+        (files[0][0], name),
+    ).fetchall()
+    return _row(defs[0]) if len(defs) == 1 else None
+
+
+def _alias_callers(conn: sqlite3.Connection, symbol: dict) -> list[dict]:
+    name, file = symbol["name"], symbol["file"]
+    if symbol["qualname"] != name or symbol["kind"] == "module" or not store.has_alias_index(conn):
+        return []
+    rows = conn.execute(
+        """
+        SELECT e.line AS call_line, e.dst_module, s.id, s.file, s.name, s.qualname,
+               s.kind, s.start_line, s.end_line, s.sig
+        FROM alias_calls e JOIN symbols s ON s.id=e.src_id
+        WHERE e.dst_name=? AND s.id<>?
+        ORDER BY s.file, e.line
+        """,
+        (name, symbol["id"]),
+    ).fetchall()
+    destination = langs.family(file)
+    resolved = {}
+    out = []
+    for row in rows:
+        if langs.family(row["file"]) != destination:
+            continue
+        module = row["dst_module"]
+        if module not in resolved:
+            definition = _alias_definition(conn, name, module, destination)
+            resolved[module] = definition is not None and definition["id"] == symbol["id"]
+        if resolved[module]:
+            out.append({**_row(row), "import_alias": True})
+    return out
+
+
 def _callers(conn: sqlite3.Connection, name: str, skip_id: int | None, exclude_tests: bool = True,
              prefer_file: str | None = None, strict: bool = False, stats: dict | None = None) -> list[dict]:
     rows = [_row(r) for r in conn.execute(
@@ -534,14 +585,16 @@ def _callers(conn: sqlite3.Connection, name: str, skip_id: int | None, exclude_t
         """,
         (name, skip_id, skip_id),
     )]
+    target = conn.execute("SELECT * FROM symbols WHERE id=?", (skip_id,)).fetchone() if skip_id else None
+    explicit = _alias_callers(conn, _row(target)) if target is not None else []
     out, seen, dropped = [], set(), 0
-    for r in rows:
+    for r in explicit + rows:
         if r["id"] in seen:
             continue
         if exclude_tests and _is_test_file(r["file"]):
             continue
         seen.add(r["id"])
-        if strict and prefer_file and not _import_related(conn, r["file"], prefer_file):
+        if strict and prefer_file and not r.get("import_alias") and not _import_related(conn, r["file"], prefer_file):
             dropped += 1
             continue
         out.append(r)
@@ -549,17 +602,38 @@ def _callers(conn: sqlite3.Connection, name: str, skip_id: int | None, exclude_t
         stats["name_only"] = stats.get("name_only", 0) + dropped
     if prefer_file:
         want = langs.detect_lang(prefer_file)
-        out.sort(key=lambda r: (langs.detect_lang(r["file"]) != want, r["file"], r["call_line"]))
+        out.sort(key=lambda r: (not r.get("import_alias"), langs.detect_lang(r["file"]) != want,
+                                r["file"], r["call_line"]))
     return out
 
 
 def _callees(conn: sqlite3.Connection, src_id: int) -> list[dict]:
-    rows = [_row(r) for r in conn.execute(
-        "SELECT dst_name AS name, MIN(line) AS line, MIN(member) AS member FROM edges"
-        " WHERE src_id=? AND kind='calls' GROUP BY dst_name ORDER BY line",
-        (src_id,),
-    )]
-    return rows
+    sql = ("SELECT dst_name AS name, MIN(line) AS line, {member} AS member FROM edges"
+           " WHERE src_id=? AND kind='calls' GROUP BY dst_name ORDER BY line")
+    try:
+        rows = conn.execute(sql.format(member="MIN(member)"), (src_id,))
+    except sqlite3.OperationalError as exc:
+        if str(exc) != "no such column: member":
+            raise
+        # The viewer can read an old index before a CLI or MCP call upgrades it.
+        rows = conn.execute(sql.format(member="0"), (src_id,))
+    out = [_row(row) for row in rows]
+    if store.has_alias_index(conn):
+        for row in conn.execute(
+            "SELECT e.dst_name, e.dst_module, MIN(e.line), s.file FROM alias_calls e "
+            "JOIN symbols s ON s.id=e.src_id WHERE e.src_id=? GROUP BY e.dst_name, e.dst_module",
+            (src_id,),
+        ):
+            name, module, line, file = row
+            definition = _alias_definition(conn, name, module, langs.family(file))
+            if definition:
+                out.append({"name": name, "line": line, "member": False, "definition": definition})
+        out.sort(key=lambda call: call["line"])
+    return out
+
+
+def _callee_definition(conn: sqlite3.Connection, call: dict, prefer_file: str) -> dict | None:
+    return call.get("definition") or _def_of(conn, call["name"], prefer_file, call["member"])
 
 
 def _tests(conn: sqlite3.Connection, name: str, limit: int = 4) -> list[dict]:
@@ -634,13 +708,74 @@ def tests_for(conn: sqlite3.Connection, sym: dict, limit: int = 6,
             entry["via_file"] = caller["file"]
         rows.append(entry)
 
+    for test in _alias_callers(conn, sym):
+        if _is_test_file(test["file"]):
+            add(test, 1)
     for test in _tests(conn, sym["name"], limit):
         add(test, 1)
     if max_distance >= 2:
         for caller, hop in _callers_up(conn, sym, depth=max_distance - 1):
+            for test in _alias_callers(conn, caller):
+                if _is_test_file(test["file"]):
+                    add(test, hop + 1, caller)
             for test in _tests(conn, caller["name"], 3):
                 add(test, hop + 1, caller)
     return rows
+
+
+def _text_file_focus(root: Path, target: str) -> dict | None:
+    """Preview an explicit Git worktree path that has no symbol pack."""
+    target_path = root / target
+    start, end = 1, FILE_HEAD_LINES
+    try:
+        if not target_path.is_file():
+            match = re.fullmatch(r"(.+):([0-9]{1,9})(?:-([0-9]{1,9}))?", target)
+            if not match:
+                return None
+            target_path = root / match[1]
+            start = int(match[2])
+            end = int(match[3] or match[2])
+            if start < 1 or end < start:
+                return None
+        relative = target_path.relative_to(root)
+        rel = relative.as_posix()
+        parts = (part.casefold() for part in relative.parts)
+        if (target_path.resolve() != target_path or any(
+            part in (".git", ".ctxmap", ".env") or part.startswith(".env.") for part in parts
+        )):
+            return None
+        status = gitx.file_status(root, rel)
+        if not status or not target_path.is_file():
+            return None
+        source = target_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError, ValueError, RuntimeError):
+        return None
+    if any(ord(char) < 32 and char not in "\t\r\n" for char in source):
+        return None
+
+    lines = source.splitlines()
+    end = min(end, start + FILE_HEAD_LINES - 1, len(lines))
+    if start > max(1, len(lines)):
+        return None
+    label = f"lines {start}–{end} of {len(lines)}" if lines else "empty file"
+    sections = [("source", f"## Source · {label}\n```text\n{numbered(lines, start, end)}\n```")]
+    for title, patch in gitx.file_diffs(root, rel, status):
+        if patch:
+            patch_lines = patch.splitlines()
+            snippet = "\n".join(patch_lines[:FILE_HEAD_LINES])
+            if len(patch_lines) > FILE_HEAD_LINES:
+                snippet += "\n… (more diff lines)"
+            sections.append((f"{title.lower()} diff", f"## Git diff · {title}\n```diff\n{snippet}\n```"))
+    return {
+        "title": f"# ctxmap focus · file {rel} · text preview",
+        "subtitle": f"root {root}",
+        "sections": sections,
+        "kind": "file",
+        "target": target,
+        "candidates": [],
+        "symbols": 0,
+        "must_keep": 1,
+    }
 
 
 def focus_payload(
@@ -659,6 +794,9 @@ def focus_payload(
     meta: dict = {"target": target, "kind": kind, "candidates": candidates}
 
     if kind == "missing":
+        fallback = _text_file_focus(root, target.strip())
+        if fallback:
+            return fallback
         return {
             "title": f"# ctxmap focus · {target} · not found",
             "subtitle": f"root {root}",
@@ -734,7 +872,7 @@ def focus_payload(
         callees: list[dict] = []
         for s in syms[:6]:
             for c in _callees(conn, s["id"])[:3]:
-                if _def_of(conn, c["name"], rel, c["member"]):
+                if _callee_definition(conn, c, rel):
                     callees.append({**c, "owner": s["name"]})
         tests: list[dict] = []
         for s in syms[:12]:
@@ -815,27 +953,36 @@ def _neighbour_sections(conn, root, callers, callees, max_callers, max_callees, 
     out: list[tuple[str, str]] = []
     if callers:
         blocks = []
-        for c in _dedupe(callers)[:max_callers]:
+        unique_callers = _dedupe(callers)
+        shown_callers = unique_callers[:max_callers]
+        for c in shown_callers:
             lines = read_lines(root, c["file"])
             snip = numbered(lines, c["call_line"] - 3, c["call_line"] + 3)
             tag = f" [via {c['target_name']}]" if c.get("target_name") else ""
+            if c.get("import_alias"):
+                tag += " [import alias]"
             blocks.append(f"### {c['qualname']}  {c['file']}:{c['call_line']} (call site){tag}\n```\n{snip}\n```")
-        total = len(_dedupe(callers))
+        total = len(unique_callers)
         hint = f" (+{name_only} name-only matches hidden)" if name_only else ""
-        text = f"## Callers ({total}{hint})\n" + "\n".join(blocks)
+        mixed = {bool(c.get("import_alias")) for c in shown_callers} == {False, True}
+        heading = f"## Callers ({total}{hint})"
+        if mixed:
+            heading += "\nUnmarked calls are name-based candidates."
+        text = heading + "\n" + "\n".join(blocks)
         if total > len(blocks):
             text += f"\n  … {total - len(blocks)} more callers (raise --max-callers)"
         out.append(("callers", text))
 
     if callees:
         same, near, far, missing = [], [], [], []
-        shown: set[str] = set()
+        shown: set[tuple[str, str]] = set()
         pkg = prefer_file.split("/", 1)[0] if "/" in prefer_file else "(root)"
         for c in callees:
-            if c["name"] in shown:
+            d = _callee_definition(conn, c, prefer_file)
+            key = c["name"], d["file"] if d else ""
+            if key in shown:
                 continue
-            shown.add(c["name"])
-            d = _def_of(conn, c["name"], prefer_file, c["member"])
+            shown.add(key)
             if d is None:
                 missing.append(c["name"])
             elif d["file"] == prefer_file:
@@ -904,16 +1051,16 @@ def _depth2(conn, callers, callees, prefer_file: str, limit: int = 6,
             if len(out) >= limit:
                 return _depth2_text(out, bodies, utils)
     for c in callees[:4]:
-        d = _def_of(conn, c["name"], prefer_file, c["member"])
+        d = _callee_definition(conn, c, prefer_file)
         if d is None:
             continue
-        kids = [k for k in _callees(conn, d["id"])[:3] if _def_of(conn, k["name"], prefer_file, k["member"])]
+        kids = [k for k in _callees(conn, d["id"])[:3] if _callee_definition(conn, k, prefer_file)]
         if not kids:
             continue
         out.append(f"  {d['qualname']} → " + ", ".join(k["name"] for k in kids))
         if bodies < want_bodies and root is not None:
             for k in kids:
-                kd = _def_of(conn, k["name"], prefer_file, k["member"])
+                kd = _callee_definition(conn, k, prefer_file)
                 if kd is None or kd["kind"] == "class" or kd["id"] in (d["id"],):
                     continue
                 reason = util_reason(conn, kd)

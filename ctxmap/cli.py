@@ -184,7 +184,7 @@ def build_parser() -> argparse.ArgumentParser:
     m.set_defaults(func=cmd_map)
 
     f = sub.add_parser("focus", parents=[common], help="source + callers/callees + tests for a symbol or file")
-    f.add_argument("target", help="symbol name, qualname or file path")
+    f.add_argument("target", help="symbol name, qualname, file path or path:start-end")
     f.add_argument("--budget", type=int, default=1800, help="token budget (default 1800)")
     f.add_argument("--max-callers", type=int, default=6)
     f.add_argument("--max-callees", type=int, default=6)

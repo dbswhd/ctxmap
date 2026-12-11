@@ -5,13 +5,13 @@ import subprocess
 from pathlib import Path
 
 
-def _run(root: str | Path, *args: str, strip: bool = True) -> str:
+def _run(root: str | Path, *args: str, strip: bool = True, allow_difference: bool = False) -> str:
     try:
         out = subprocess.run(
             ["git", "-C", str(root), *args],
-            capture_output=True, text=True, timeout=20,
+            capture_output=True, text=True, errors="replace", timeout=20,
         )
-        if out.returncode != 0:
+        if out.returncode != 0 and not (allow_difference and out.returncode == 1):
             return ""
         return out.stdout.strip() if strip else out.stdout
     except (OSError, subprocess.SubprocessError):
@@ -49,6 +49,26 @@ def file_log(root: str | Path, path: str, n: int = 3) -> list[dict]:
         if len(parts) == 3:
             out.append({"hash": parts[0], "date": parts[1], "subject": parts[2]})
     return out
+
+
+def file_status(root: Path, path: str) -> str:
+    entries = _run(root, "--literal-pathspecs", "ls-files", "--stage", "--others",
+                   "--exclude-standard", "-z", "--", path, strip=False).split("\0")
+    if path in entries:
+        return "untracked"
+    return "tracked" if any(entry.partition("\t")[2] == path for entry in entries) else ""
+
+
+def file_diffs(root: Path, path: str, status: str) -> list[tuple[str, str]]:
+    options = ("--no-color", "--no-ext-diff", "--no-textconv", "--unified=2")
+    if status == "untracked":
+        patch = _run(root, "diff", "--no-index", *options, "--", "/dev/null", path,
+                     strip=False, allow_difference=True)
+        return [("Untracked", patch)]
+    return [
+        (title, _run(root, "--literal-pathspecs", "diff", *args, *options, "--", path, strip=False))
+        for title, args in (("Staged", ("--cached",)), ("Unstaged", ()))
+    ]
 
 
 # --------------------------------------------------------------------------- #

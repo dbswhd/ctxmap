@@ -22,6 +22,7 @@ def test_mcp_initialize_carries_instructions():
     """`instructions` is what an agent reads before picking a tool: name the tools and what they replace."""
     init = mcp_server._handle({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
     text = init["result"]["instructions"]
+    assert "Use Read first for a single config or document." in text
     assert isinstance(text, str) and text.strip()
     for tool in ("ctxmap_map", "ctxmap_focus", "ctxmap_find"):
         assert tool in text

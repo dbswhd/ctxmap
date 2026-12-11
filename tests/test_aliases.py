@@ -1,0 +1,107 @@
+import sqlite3
+
+from ctxmap import query, store, ui
+
+
+def test_python_alias_callers_use_the_imported_module(tmp_path):
+    (tmp_path / "shop").mkdir()
+    (tmp_path / "other").mkdir()
+    for directory in ("shop", "other"):
+        (tmp_path / directory / "prices.py").write_text("def compute_total(): return 42\n")
+    (tmp_path / "shop" / "checkout.py").write_text('''from .prices import compute_total as charge
+import shop.prices as pricing
+
+def direct():
+    return charge()
+
+def namespace():
+    return pricing.compute_total()
+
+def scoped():
+    from .prices import compute_total as local_charge
+    return local_charge()
+
+def shadows_argument(charge):
+    return charge()
+
+def shadows_assignment():
+    charge = another_function
+    return charge()
+
+def equal_name_only():
+    return compute_total()
+''')
+    (tmp_path / "test_prices.py").write_text('''from shop.prices import compute_total as charge
+def test_total(): assert charge() == 42
+''')
+    with store.connect(tmp_path) as conn:
+        check = store.update(tmp_path, conn)
+        symbol = _symbol(conn, "shop/prices.py", "compute_total")
+        assert [(row["name"], bool(row.get("import_alias"))) for row in _callers(conn, symbol)] == [
+            ("direct", True), ("namespace", True), ("scoped", True), ("equal_name_only", False),
+        ]
+        assert [row["name"] for row in _callers(conn, _symbol(conn, "other/prices.py", "compute_total"))] == [
+            "equal_name_only",
+        ]
+        assert [(row["name"], row["hop"]) for row in query.tests_for(conn, symbol)] == [("test_total", 1)]
+        assert query.tests_for(conn, _symbol(conn, "other/prices.py", "compute_total")) == []
+        callers = dict(query.focus_payload(tmp_path, conn, "shop/prices.py", check)["sections"])["callers"]
+        assert callers.count("[import alias]") == 3
+        assert "Unmarked calls are name-based candidates." in callers
+        outgoing = dict(query.focus_payload(tmp_path, conn, "namespace", check)["sections"])["callees"]
+        assert "shop/prices.py" in outgoing
+        assert "other/prices.py" not in outgoing
+
+
+def test_es_alias_callers_keep_source_paths_and_ignore_local_bindings(tmp_path):
+    (tmp_path / "checkout").mkdir()
+    for directory in ("primary", "secondary", "unrelated"):
+        (tmp_path / directory).mkdir()
+        (tmp_path / directory / "pricing.ts").write_text("export function total() { return 42; }\n")
+    (tmp_path / "checkout" / "main.ts").write_text('''import { total as charge } from '../primary/pricing';
+import { total as refund } from '../secondary/pricing.ts';
+import type { total as typeOnly } from '../primary/pricing';
+export function checkout() { return charge() - refund(); }
+export function shadowsParam(charge: () => number) { return charge(); }
+export function shadowsDestructuring(data: any) { const { charge } = data; return charge(); }
+export function shadowsType() { return typeOnly(); }
+''')
+    with store.connect(tmp_path) as conn:
+        store.update(tmp_path, conn)
+        for directory in ("primary", "secondary"):
+            symbol = _symbol(conn, f"{directory}/pricing.ts", "total")
+            assert [(row["name"], row.get("import_alias")) for row in _callers(conn, symbol)] == [("checkout", True)]
+        assert _callers(conn, _symbol(conn, "unrelated/pricing.ts", "total")) == []
+        calls = query._callees(conn, _symbol(conn, "checkout/main.ts", "checkout")["id"])
+        assert {call["definition"]["file"] for call in calls} == {"primary/pricing.ts", "secondary/pricing.ts"}
+
+
+def test_old_indexes_are_readable_and_reindex_aliases_once(tmp_path):
+    (tmp_path / "prices.py").write_text("def total(): return 42\n")
+    client = tmp_path / "checkout.py"
+    client.write_text("from prices import total as charge\ndef checkout(): return charge()\n")
+    with store.connect(tmp_path) as conn:
+        store.update(tmp_path, conn)
+        conn.execute("DROP TABLE alias_calls")
+        conn.execute("ALTER TABLE edges DROP COLUMN member")
+        conn.execute("UPDATE meta SET value='3' WHERE key='extractor'")
+    with sqlite3.connect(store.db_path(tmp_path).as_uri() + "?mode=ro", uri=True) as conn:
+        conn.row_factory = sqlite3.Row
+        assert _callers(conn, _symbol(conn, "prices.py", "total")) == []
+    assert ui.pack(tmp_path, "total")["available"]
+    with store.connect(tmp_path) as conn:
+        assert store.update(tmp_path, conn)["changed"] == 2
+        assert store.update(tmp_path, conn)["changed"] == 0
+        symbol = _symbol(conn, "prices.py", "total")
+        assert [row["name"] for row in _callers(conn, symbol)] == ["checkout"]
+        client.write_text("def checkout(): return 0\n")
+        assert store.update(tmp_path, conn)["modified"] == 1
+        assert _callers(conn, symbol) == []
+
+
+def _symbol(conn, file, name):
+    return dict(conn.execute("SELECT * FROM symbols WHERE file=? AND name=?", (file, name)).fetchone())
+
+
+def _callers(conn, symbol):
+    return query._callers(conn, symbol["name"], symbol["id"], prefer_file=symbol["file"], strict=True)
