@@ -23,8 +23,9 @@ from pathlib import Path
 
 from . import langs, query, store
 
-CONTEXT = 8            # lines kept around each hit
-WHOLE_SYMBOL = 30      # a symbol this short is shown whole
+CONTEXT = 8            # lines kept around a hit inside a symbol
+FILE_CONTEXT = 2       # ... and around a hit no symbol owns (docs, config, module level)
+WHOLE_SYMBOL = 30      # a symbol - or a file-level group's whole file - this short is shown whole
 MAX_SOURCE_LINES = 48  # hard cap per symbol body
 DEFAULT_GLOBS = (
     "!**/node_modules/**",
@@ -278,20 +279,25 @@ def _source_block(root: str | Path, group: Group) -> str:
     lang = langs.detect_lang(group.path) or ""
     hits = f"{len(group.hits)} hit{'s' if len(group.hits) != 1 else ''}"
     if group.symbol:
+        # a hit inside a symbol: the symbol is the unit, so a short one comes whole
+        # and a long one is cut around its hits with room to read the line in place
         sym = group.symbol
         start, end = sym["start_line"], sym["end_line"]
         head = f"## {sym['qualname']} · {group.path}:{start}-{end} · {hits} (line {group.hit_lines})"
-    else:
-        start, end = 1, len(lines)
-        head = f"## {group.path} · {hits} (line {group.hit_lines})"
-    if end - start + 1 <= WHOLE_SYMBOL:
-        ranges = [(start, end)]
-    else:
-        # keep the signature line, then land on the hits with local context
-        ranges = _merge(
-            ([(start, min(end, start + 1))] if group.symbol else [])
+        ranges = [(start, end)] if end - start + 1 <= WHOLE_SYMBOL else _merge(
+            [(start, min(end, start + 1))]
             + [(max(start, h.line - CONTEXT), min(end, h.line + CONTEXT)) for h in group.hits]
         )
+    else:
+        # no symbol owns these hits: a README, a config file, or module-level code.
+        # The hit line itself is the answer there, so two lines around it are
+        # enough - a `find` in a doc should not cost more than `rg -n` on it.
+        start, end = 1, len(lines)
+        head = f"## {group.path} · {hits} (line {group.hit_lines})"
+        ranges = [(start, end)] if end <= WHOLE_SYMBOL else _merge([
+            (max(start, h.line - FILE_CONTEXT), min(end, h.line + FILE_CONTEXT))
+            for h in group.hits
+        ])
     kept: list[tuple[int, int]] = []
     used = 0
     for a, b in ranges:
@@ -540,14 +546,17 @@ def find_payload(
             if pattern_tests:
                 sections.append(("tests-in-pattern", pattern_tests))
 
+    # two compact lines: what was searched, then what the index check cost.  The
+    # scanned-file count only says something new on a backend that scans everything.
     footer = (
         f"\n[search] {found.backend} · {len(found.hits)} hits · {len(groups)} symbols / {files} files"
-        f" · {found.ms:.0f} ms · {found.files} "
-        + ("files searched" if found.backend in ("rg", "python") else "files with hits")
     )
+    if found.backend in ("rg", "python") and found.files != files:
+        footer += f" · {found.files} scanned"
+    footer += f" · {found.ms:.0f}ms"
     footer += (
-        f"\n[index] incremental check {check['total_ms']:.1f}ms · changed {check['changed']}"
-        f" · indexed {check['files']} files / {check['symbols']} symbols"
+        f"\n[index] {check['total_ms']:.1f}ms · changed {check['changed']}"
+        f" · {check['files']} files / {check['symbols']} symbols"
     )
     if len(groups) > max_symbols:
         rest = ", ".join(

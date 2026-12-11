@@ -199,3 +199,80 @@ def test_cli_find_prints_and_sets_exit_code(find_ctx, capsys):
     out = capsys.readouterr().out
     assert "# ctxmap find" in out and "def normalize" in out
     assert cli.main(["find", "zzz_missing", "--root", str(repo), "--backend", "python"]) == 1
+
+
+# --------------------------------------------------------------------------- #
+# output diet: a hit no symbol owns is a line and its neighbours, not a dump
+# --------------------------------------------------------------------------- #
+def _reindexed(repo, conn):
+    conn.close()
+    _git(repo, "add", "-A")
+    conn = store.connect(repo)
+    return conn, store.update(repo, conn)
+
+
+GUIDE = (
+    "# guide\n"
+    + "".join(f"filler line {i}\n" for i in range(1, 40))
+    + "needle here\n"
+    + "".join(f"tail line {i}\n" for i in range(1, 20))
+)
+
+
+def test_doc_hit_keeps_two_lines_each_side(find_ctx):
+    repo, conn, _ = find_ctx
+    write(repo, "docs/guide.md", GUIDE)
+    conn, check = _reindexed(repo, conn)
+    try:
+        payload = find.find_payload(repo, conn, check, "needle", backend="python", max_symbols=1)
+        text = render.fit(payload, 1800)["text"]
+    finally:
+        conn.close()
+    assert "## docs/guide.md · 1 hit (line 41)" in text
+    assert "needle here" in text
+    assert "filler line 39" in text and "filler line 38" in text
+    assert "filler line 37" not in text            # 3 lines above is already too much
+    assert "tail line 2" in text and "tail line 3" not in text
+    assert "filler line 20" not in text             # and the rest of the file is not sent
+
+
+def test_short_doc_hit_is_still_shown_whole(find_ctx):
+    repo, conn, _ = find_ctx
+    write(repo, "docs/tiny.md", "# tiny\ntext\nneedle\n" + "".join(f"line {i}\n" for i in range(1, 10)))
+    conn, check = _reindexed(repo, conn)
+    try:
+        text = render.fit(
+            find.find_payload(repo, conn, check, "needle", backend="python", max_symbols=1), 1800
+        )["text"]
+    finally:
+        conn.close()
+    assert "## docs/tiny.md · 1 hit" in text
+    assert "line 9" in text                          # a file this short is cheaper whole
+
+
+def test_doc_hit_windows_that_touch_are_merged(find_ctx):
+    repo, conn, _ = find_ctx
+    doc = "".join(f"filler {i}\n" for i in range(1, 20)) + "needle one\nneedle two\n" + "".join(
+        f"tail {i}\n" for i in range(1, 20)
+    )
+    write(repo, "docs/adjacent.md", doc)
+    conn, check = _reindexed(repo, conn)
+    try:
+        text = render.fit(
+            find.find_payload(repo, conn, check, "needle", backend="python", max_symbols=1), 1800
+        )["text"]
+    finally:
+        conn.close()
+    assert "filler 19" in text and "needle one" in text and "tail 1" in text
+    assert text.count("```") == 2                    # one window, not two overlapping ones
+
+
+def test_find_footer_is_two_compact_lines(find_ctx):
+    repo, conn, check = find_ctx
+    text = _text(repo, conn, check, "normalize")["text"]
+    meta = [ln for ln in text.splitlines() if ln.startswith(("[search]", "[index]", "[more]"))]
+    assert meta[0].startswith("[search] ") and "hits" in meta[0] and "ms" in meta[0]
+    assert meta[1].startswith("[index] ")
+    assert len(meta) <= 3
+    assert "incremental check" not in text
+    assert "files searched" not in text

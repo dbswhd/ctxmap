@@ -1,9 +1,10 @@
 """map / focus rendering, snippet content and budget trimming."""
+import re
 import subprocess
 
 from conftest import write
 
-from ctxmap import cli, query, render
+from ctxmap import cli, query, render, store
 
 
 def _indexed(repo):
@@ -85,3 +86,101 @@ def test_cli_map_and_focus_json(indexed, capsys, monkeypatch):
     out = capsys.readouterr().out
     assert '"tokens"' in out
     assert cli.main(["stats", "--root", str(repo)]) == 0
+
+
+# --------------------------------------------------------------------------- #
+# focus <file>: a short file is the file, not the file plus a copy of its outline
+# --------------------------------------------------------------------------- #
+def _reindex(repo, conn):
+    conn.close()
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, capture_output=True)
+    conn = store.connect(repo)
+    return conn, store.update(repo, conn)
+
+
+SHORT_FILE = 'def alpha(x):\n    return step(x)\n\n\ndef step(x):\n    return x + 1\n' + "".join(
+    f"# note {i}\n" for i in range(1, 40)
+)
+
+
+def test_short_file_focus_adds_one_index_line_not_an_outline(indexed):
+    repo, conn, check = indexed
+    write(repo, "app/short.py", SHORT_FILE)
+    conn, check = _reindex(repo, conn)
+    try:
+        text = render.fit(query.focus_payload(repo, conn, "app/short.py", check), 1800)["text"]
+    finally:
+        conn.close()
+    assert "## Symbols (2) · alpha:1 · step:5" in text   # names and lines, once
+    assert "## Source · whole file" in text
+    assert "def alpha(x):" in text and "return x + 1" in text
+    # no signature table: every row of it would repeat a line of the source above
+    assert not re.search(r"^  alpha\s+1-2\s", text, re.M)
+    # title, root, the one index line and the source heading - nothing else in front
+    assert len(text.split("## Source", 1)[0].splitlines()) <= 5
+
+
+def test_short_file_focus_keeps_its_callers(indexed):
+    """The diet buys room for the part only ctxmap can add."""
+    repo, conn, check = indexed
+    write(repo, "app/short.py", SHORT_FILE)
+    conn, check = _reindex(repo, conn)
+    try:
+        text = render.fit(query.focus_payload(repo, conn, "app/short.py", check), 1800)["text"]
+    finally:
+        conn.close()
+    assert "## Source · whole file" in text
+    assert "## Callers" in text or "## Callees" in text or "## Depth 2" in text
+
+
+def test_short_file_focus_keeps_the_source_under_a_tight_budget(indexed):
+    """The pack may lose its tail, never the file it was asked about."""
+    repo, conn, check = indexed
+    write(repo, "app/short.py", SHORT_FILE)
+    conn, check = _reindex(repo, conn)
+    try:
+        tight = render.fit(query.focus_payload(repo, conn, "app/short.py", check), 140)
+    finally:
+        conn.close()
+    assert "def alpha(x):" in tight["text"]
+    assert any(t.startswith("source") for t in tight["trimmed"])   # cut, not dropped
+
+
+def test_long_file_focus_keeps_the_signature_outline(indexed):
+    repo, conn, check = indexed
+    body = 'def alpha(x):\n    return x\n\n\n' + "".join(f"def f{i}(x):\n    return x + {i}\n\n\n" for i in range(1, 50))
+    write(repo, "app/long.py", body)
+    conn, check = _reindex(repo, conn)
+    try:
+        text = render.fit(query.focus_payload(repo, conn, "app/long.py", check), 1800)["text"]
+    finally:
+        conn.close()
+    assert re.search(r"^## Symbols \(\d+\)$", text, re.M)
+    assert re.search(r"^  alpha\s+1-2\s+def alpha\(x\)", text, re.M)
+    assert "whole file not sent" in text
+
+
+def test_long_file_without_symbols_shows_its_head(indexed):
+    """A module of assignments has no symbols to pack; an empty source block is no answer."""
+    repo, conn, check = indexed
+    write(repo, "app/consts.py", "".join(f"VALUE_{i} = {i}\n" for i in range(1, 140)))
+    conn, check = _reindex(repo, conn)
+    try:
+        text = render.fit(query.focus_payload(repo, conn, "app/consts.py", check), 1800)["text"]
+    finally:
+        conn.close()
+    assert "## Source · first 60 of 139 lines" in text
+    assert "VALUE_1 = 1" in text
+    assert "VALUE_62 = 62" not in text
+
+
+def test_line_gutter_is_as_wide_as_the_file():
+    lines = [f"line {i}" for i in range(1, 200)]
+    assert query.numbered(lines, 1, 120).splitlines()[0].startswith("  1| ")
+    assert query.numbered(lines, 1, 120).splitlines()[-1].startswith("120| ")
+    short = [f"line {i}" for i in range(1, 11)]
+    assert query.numbered(short, 1, 10).splitlines()[0].startswith(" 1| ")
+    assert query.numbered(short, 1, 10).splitlines()[-1].startswith("10| ")
+    # one width per file, so a window at line 8 lines up with one at line 150
+    wide = [f"line {i}" for i in range(1, 1200)]
+    assert query.numbered(wide, 8, 10).splitlines()[0].startswith("   8| ")

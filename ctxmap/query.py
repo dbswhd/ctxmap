@@ -15,6 +15,8 @@ from .render import count_tokens
 
 MAX_SOURCE_LINES = 140
 SNIPPET_LINES = 12  # body head shown for a downstream definition when the budget has room
+WHOLE_FILE_LINES = 120  # a file focus this short sends the file, not a pack of core symbols
+FILE_HEAD_LINES = 60   # ... and a symbol-less file too long for that sends this many lines
 _lines_cache: dict[tuple[str, str], list[str]] = {}
 
 
@@ -28,12 +30,19 @@ def read_lines(root: str | Path, rel: str) -> list[str]:
     return _lines_cache[key]
 
 
-def numbered(lines: list[str], start: int, end: int, width: int = 5) -> str:
-    """1-based inclusive slice with line numbers (matches what an editor shows)."""
+def numbered(lines: list[str], start: int, end: int, width: int | None = None) -> str:
+    """1-based inclusive slice with line numbers (matches what an editor shows).
+
+    The gutter is as wide as the file's own last line, not a fixed five columns:
+    a fixed width costs two characters a line on every pack under 1,000 lines,
+    while the file's own width keeps every block of one output aligned.
+    """
     start = max(1, start)
     end = min(len(lines), end)
     if end < start:
         return ""
+    if width is None:
+        width = max(2, len(str(len(lines))))
     return "\n".join(f"{i:>{width}}| {lines[i - 1]}" for i in range(start, end + 1))
 
 
@@ -664,12 +673,22 @@ def focus_payload(
         lang = langs.detect_lang(rel) or ""
         syms = [_row(r) for r in conn.execute(
             "SELECT * FROM symbols WHERE file=? AND kind<>'module' ORDER BY start_line", (rel,))]
+        whole = len(lines) <= WHOLE_FILE_LINES
         title = f"# ctxmap focus · file {rel} · {len(syms)} symbols · {len(lines)} lines"
-        sub = f"{root / rel}"
+        sub = f"root {root}"
         meta["symbols"] = len(syms)
-        meta["must_keep"] = 2
+        # the section order is index, then source: the source is the one that has to
+        # survive a tight budget, so both are kept (and cut) rather than dropped
+        meta["must_keep"] = 2 if syms else 1
 
-        if syms:
+        if syms and whole:
+            # the whole file already carries every signature, so repeat the names
+            # once with the line each starts on - and leave the budget to callers
+            index = " · ".join(f"{s['name']}:{s['start_line']}" for s in syms[:12])
+            if len(syms) > 12:
+                index += f" · …{len(syms) - 12} more"
+            sections.append(("symbols", f"## Symbols ({len(syms)}) · {index}"))
+        elif syms:
             outline = "\n".join(
                 f"  {s['qualname']:<36} {s['start_line']:>4}-{s['end_line']:<4} {s['sig'][:78]}"
                 for s in syms[:40]
@@ -678,9 +697,17 @@ def focus_payload(
                 outline += f"\n  … {len(syms) - 40} more symbols"
             sections.append(("symbols", f"## Symbols ({len(syms)})\n{outline}"))
 
-        if len(lines) <= 120:
+        if whole:
             body = numbered(lines, 1, len(lines))
             sections.append(("source", f"## Source · whole file\n```{lang}\n{body}\n```"))
+        elif not syms:
+            # a doc or config file has no symbols to pack; its own opening lines are
+            # more use than a "packed" heading standing over nothing
+            body = numbered(lines, 1, FILE_HEAD_LINES)
+            sections.append((
+                "source",
+                f"## Source · first {FILE_HEAD_LINES} of {len(lines)} lines\n```{lang}\n{body}\n…\n```",
+            ))
         else:
             fan = {r[0]: r[1] for r in conn.execute(
                 "SELECT e.dst_name, COUNT(DISTINCT e.src_id) FROM edges e"
@@ -759,8 +786,8 @@ def focus_payload(
             sections.append(("depth-2", deep))
 
     footer = (
-        f"\n[index] incremental check {check['total_ms']:.1f}ms · changed {check['changed']}"
-        f" · indexed {check['files']} files / {check['symbols']} symbols / {check['edges']} edges"
+        f"\n[index] {check['total_ms']:.1f}ms · changed {check['changed']}"
+        f" · {check['files']} files / {check['symbols']} symbols / {check['edges']} edges"
     )
     if candidates:
         cands = ", ".join(
