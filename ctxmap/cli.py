@@ -9,7 +9,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import find, handoff, query, render, store, usage
+from . import find, handoff, hooks, query, render, store, usage
 
 
 def _open(root: str, full: bool = False):
@@ -263,6 +263,20 @@ def cmd_hook(args) -> int:
         return 0
 
 
+def cmd_hook_install(args) -> int:
+    results = hooks.install(home=args.home or None, agents=args.agent, bin_path=args.bin,
+                            dry_run=args.dry_run, force=args.force)
+    print(hooks.render("install", hooks.resolve_command(args.bin), results,
+                       args.dry_run, args.home or None))
+    return 1 if any(r.action == "error" for r in results) else 0
+
+
+def cmd_hook_uninstall(args) -> int:
+    results = hooks.uninstall(home=args.home or None, agents=args.agent, dry_run=args.dry_run)
+    print(hooks.render("uninstall", [], results, args.dry_run, args.home or None))
+    return 1 if any(r.action == "error" for r in results) else 0
+
+
 def cmd_serve(args) -> int:
     from .mcp_server import serve
 
@@ -333,7 +347,7 @@ def build_parser() -> argparse.ArgumentParser:
     h.add_argument("--brief", action="store_true", help="two lines, ~35 tokens, for a SessionStart hook")
     h.set_defaults(func=cmd_handoff)
 
-    hook = sub.add_parser("hook", help="hook entry point for Claude Code, Codex and Antigravity")
+    hook = sub.add_parser("hook", help="hook entry point for Claude Code, Codex and Antigravity; install/uninstall it")
     events = hook.add_subparsers(dest="event", required=True)
     for name, help_text in (
         ("session-start", "print the brief (JSON for Antigravity), record the session id"),
@@ -344,6 +358,23 @@ def build_parser() -> argparse.ArgumentParser:
         ev.add_argument("--root", default="", help="repository root (default: the payload cwd)")
         ev.add_argument("rest", nargs="*", help=argparse.SUPPRESS)
         ev.set_defaults(func=cmd_hook)
+
+    ins = events.add_parser("install", help="write `ctxmap hook` into each agent's global config")
+    ins.add_argument("--agent", default="all", choices=["all", *hooks.AGENTS],
+                     help="which agent (default: all of the ones installed in this home)")
+    ins.add_argument("--bin", default="", help="path to the ctxmap executable (default: PATH, else this Python)")
+    ins.add_argument("--dry-run", action="store_true", help="print what would change, write nothing")
+    ins.add_argument("--force", action="store_true",
+                     help="codex only: replace an unrelated `notify` (after a backup)")
+    ins.add_argument("--home", default="", help="home directory to write under (default: ~)")
+    ins.set_defaults(func=cmd_hook_install)
+
+    uni = events.add_parser("uninstall", help="remove the ctxmap hook entries again, keeping every other hook")
+    uni.add_argument("--agent", default="all", choices=["all", *hooks.AGENTS],
+                     help="which agent (default: all of the ones installed in this home)")
+    uni.add_argument("--dry-run", action="store_true", help="print what would change, write nothing")
+    uni.add_argument("--home", default="", help="home directory to write under (default: ~)")
+    uni.set_defaults(func=cmd_hook_uninstall)
 
     v = sub.add_parser("serve", parents=[common], help="MCP server over stdio")
     v.set_defaults(func=cmd_serve)

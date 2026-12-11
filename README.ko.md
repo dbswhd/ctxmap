@@ -34,7 +34,7 @@
 6. **`ui`** — 같은 색인을 브라우저에서 그래프로 보는 읽기 전용 뷰어. `mode=ro`로만 읽고 아무것도 쓰지 않는다.
 7. **사용 기록** — `map`/`focus`/`find`가 실행될 때마다 `.ctxmap/usage.jsonl`에 출력 토큰·소요 시간을 남기고, `stats`가 명령별 횟수와 평균을 함께 보여 준다(인덱스를 재구축해도 기록은 남는다). 후크가 남긴 `.ctxmap/session`이 있으면 어느 에이전트 대화의 호출인지도 함께 적히고, `ctxmap usage --sessions`가 세션별로 묶는다.
 8. **`handoff`** — 세션을 끊기 전에 `docs/HANDOFF.md`(목표·지금까지·다음 한 수·건드린 파일·정한 것·열린 것·금지)를 남기고, 다음 세션이 그 뒤로 무엇이 움직였는지(커밋·미커밋·새 파일·없어진 파일)와 **"다음 한 수"가 이미 되어 있는지**를 한 번에 본다.
-9. **`hook`** — Claude Code·Codex·Antigravity가 같은 노트를 읽고 쓰는 단일 진입점(`session-start`는 두 줄 브리프, `stop`은 자동 작성). 세션이 노트 없이 끝나거나 눈먼 채로 시작하지 않는다.
+9. **`hook`** — Claude Code·Codex·Antigravity가 같은 노트를 읽고 쓰는 단일 진입점(`session-start`는 두 줄 브리프, `stop`은 자동 작성). 세션이 노트 없이 끝나거나 눈먼 채로 시작하지 않는다. `hook install`이 그 항목을 세 도구의 전역 설정에 써 넣는다.
 
 파서는 tree-sitter로 Python/JS/TS를 읽고, 검색은 ripgrep이 있으면 쓰고 없으면 `git grep`, 그다음 순수 파이썬으로 내려간다.
 `tiktoken`이 있으면 cl100k_base로 토큰을 세고, 없거나 오프라인이면 휴리스틱 계수로 폴백한다.
@@ -382,6 +382,16 @@ ctxmap hook stop --agent antigravity             # Antigravity Stop (stdin JSON)
 
 후크는 어느 대화의 호출인지도 `.ctxmap/session`(`{id, agent, started}`)에 남긴다. 이 파일이 있으면 `usage.record()`가 각 줄에 `session`·`agent`를 더하고, 없거나 깨졌으면 둘 다 생략해 옛 로그도 그대로 읽힌다. `ctxmap usage`는 최신 세션 한 줄을, `--sessions`는 세션마다 호출 수·토큰 합계·시간 범위를 보여 준다.
 
+### `hook install` — 세 도구 설정에 한 번에 붙이기
+
+```bash
+ctxmap hook install                            # 이미 깔린 도구만 (~/.claude, ~/.codex, ~/.gemini)
+ctxmap hook install --agent claude --dry-run   # 바뀔 경로와 키만 보고 쓰지 않음
+ctxmap hook uninstall                          # ctxmap 항목만 제거, 다른 훅은 그대로
+```
+
+덮어쓰지 않고 병합한다. 무관한 키·훅·주석은 남고, 바뀌는 파일은 `<이름>.bak.<타임스탬프>`로 백업한 뒤 원자적으로 교체하며, Codex의 `notify`가 다른 값으로 이미 잡혀 있으면 `--force` 없이는 건드리지 않는다.
+
 ## `map`의 세부
 
 ### 작업 중인 파일 먼저
@@ -504,6 +514,7 @@ ctxmap/
   ctxmap/gitx.py          git log·status 조회
   ctxmap/usage.py         .ctxmap/usage.jsonl 사용 기록(append)·집계, .ctxmap/session
   ctxmap/handoff.py       docs/HANDOFF.md: 쓰기·읽기·움직임·--auto·--brief·후크 진입점
+  ctxmap/hooks.py         hook install/uninstall: 세 도구 전역 설정 병합·백업·복원
   ctxmap/mcp_server.py    stdio JSON-RPC MCP 서버 (map/focus/find) + `instructions`
   ctxmap/ui.py            `ctxmap ui`: 읽기 전용 HTTP 뷰어(색인 펼치기·노드 고르기)
   ctxmap/ui_static/       뷰어 정적 자산 ctxmap.js·ctxmap.css (패키지에 포함)
