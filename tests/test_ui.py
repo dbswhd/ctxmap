@@ -154,7 +154,7 @@ def test_page_and_static_assets_load(server):
 
     status, ctype, css = get(srv, "/static/ctxmap.css")
     assert status == 200 and ctype.startswith("text/css")
-    assert b"--slime" in css
+    assert b"--blue" in css
 
 
 def test_static_asset_paths_cannot_escape(server):

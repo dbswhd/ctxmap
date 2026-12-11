@@ -1,34 +1,43 @@
 /* ctxmap ui — 에이전트가 받는 것을 보여 준다.
-   왼쪽: 처음엔 파일 지도(파일 = 점, 파일 사이 호출이 많을수록 굵은 선). 심볼을 고르면 그 심볼을 가운데 두고
-         호출자(왼쪽)·피호출자(오른쪽)·테스트(아래)만 그린다.
-   오른쪽: 고른 것이 없으면 `ctxmap map` 팩, 파일·심볼을 고르면 그 `ctxmap focus` 팩. 섹션별 토큰과 들어감/빠짐.
+   왼쪽: 색인 그래프를 캔버스에 펼친다. 외부 라이브러리 없이 힘 기반 배치를 직접 계산하고, 노드를 클릭하면
+         그 심볼의 호출자·피호출자·테스트만 남기고 나머지는 흐린다.
+   오른쪽: 고른 것이 없으면 `ctxmap map` 팩, 노드를 고르면 그 `ctxmap focus` 팩(모듈 노드는 파일 팩).
    데이터는 `/api/repos`·`/api/graph`·`/api/pack`이 주는 것만 쓴다(서버가 읽기 전용으로 읽은 색인). */
 "use strict";
 
 (() => {
   const $ = (sel) => document.querySelector(sel);
-  const svg = $("#graph");
-  const NS = "http://www.w3.org/2000/svg";
-  const MAX_FILES = 40;  // shortcut: 파일이 이보다 많으면 심볼 많은 순으로 자른다. 큰 레포면 디렉터리로 묶을 것
-  const EGO = 6;  // 한 열에 그리는 이웃 수(서버 NEIGHBOURS와 같다)
+  const canvas = $("#graph");
+  const ctx = canvas.getContext("2d");
 
   const state = {
     repos: [], repo: null, data: null,
-    files: [], fileLinks: [],
-    file: null, node: null,  // 고른 파일 경로 / 고른 심볼
-    matches: [], cursor: -1,
+    nodes: [], links: [],
+    view: { x: 0, y: 0, k: 1 },
+    selected: null, hovered: null, matches: new Set(), cursor: -1,
+    sim: { alpha: 0, running: false }, drag: null, notice: "",
+    size: { w: 0, h: 0, dpr: 1 },
   };
   const packs = new Map();  // `${repo}\0${target}` -> /api/pack 응답
 
-  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  let color = null;
   const fmt = (n) => Number(n || 0).toLocaleString("ko-KR");
-  const base = (p) => String(p).split("/").pop();
-  const isTestFile = (f) => /(^|\/)(tests?|__tests__)\/|(^|\/)test_[^/]*$|_test\.\w+$|\.(test|spec)\.\w+$/.test(f);
   const SECTION = {
     source: "소스", callers: "호출자", callees: "피호출자", tests: "테스트", history: "최근 변경", "depth-2": "2단계 이웃",
     "working tree": "작업 중 파일", "entry points": "진입점", hubs: "허브", modules: "모듈", "recent commits": "최근 커밋",
     symbols: "심볼 목록",
   };
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+  function readColors() {
+    const cs = getComputedStyle(document.documentElement);
+    const get = (name) => cs.getPropertyValue(name).trim();
+    color = {
+      paper: get("--bg"), ink: get("--text"), line: get("--rule"), mute: get("--sub"),
+      accent: get("--blue"),
+      tones: [1, 2, 3, 4, 5].map((i) => get(`--tone-${i}`)),
+    };
+  }
 
   /* ---------- 데이터 ---------- */
 
@@ -41,8 +50,8 @@
   function fillRepos() {
     const select = $("#repo");
     select.innerHTML = state.repos.map((r) =>
-      `<option value="${esc(r.name)}">${esc(r.name)}${r.available ? "" : " (색인 없음)"}</option>`).join("");
-    select.hidden = state.repos.length < 2;  // 레포가 하나면 고를 것이 없다
+      `<option value="${esc(r.name)}">${esc(r.name)} · ${r.available ? `${r.symbols} 심볼` : "색인 없음"}</option>`).join("");
+    select.disabled = state.repos.length === 0;
   }
 
   async function load(name) {
@@ -55,267 +64,340 @@
       data = await getJSON(`/api/graph?repo=${encodeURIComponent(name)}`);
     } catch (err) {
       if (state.repo !== name) return;  // 레포를 바꾼 뒤 도착한 이전 응답은 버린다
-      return showEmpty(`그래프를 읽지 못했습니다 (${esc(err.message)}).`);
+      return showEmpty(`그래프를 못 읽었습니다 (${esc(err.message)}).`);
     }
     if (state.repo !== name) return;  // 빠르게 레포를 바꾸면 늦은 응답이 새 화면을 덮어쓰지 않게
     state.data = data;
     if (!data.available) {
-      return showEmpty(data.reason === "missing"
-        ? `이 레포에는 아직 색인이 없습니다.<br>레포 루트에서 <code>ctxmap map</code>을 한 번 돌리면 열립니다.`
-        : `색인 파일을 읽지 못했습니다.<br><code>ctxmap index --full</code>로 다시 만들면 열립니다.`);
+      const missing = data.reason === "missing";
+      return showEmpty(missing
+        ? `이 레포에는 아직 색인이 없습니다.<br><code>ctxmap map</code> 또는 <code>ctxmap index</code>를 한 번 돌리면 여기에 그래프가 그려집니다.`
+        : `색인 파일을 읽지 못했습니다.<br><code>ctxmap index</code>로 다시 만들면 열립니다.`,
+        missing ? "이 레포에는 색인이 없습니다." : "색인 파일을 읽지 못했습니다.");
     }
     $("#hint").hidden = true;
-    $("#q").value = "";
-    buildFiles(data);
-    choose(null, null);
+    state.notice = "";
+    buildSim(data);
+    showPack();
+    presettle(240);
+    fit();
   }
 
-  function showEmpty(html) {
+  function showEmpty(html, notice = "") {
     state.data = null;
-    state.file = state.node = null;
-    svg.innerHTML = "";
+    state.selected = null;
+    state.notice = notice;
+    state.nodes = [];
+    state.links = [];
     const hint = $("#hint");
     hint.innerHTML = html;
     hint.hidden = false;
-    $("#back").hidden = true;
-    $("#pack").innerHTML = "";
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    $("#pack").innerHTML = notice ? `<p class="empty">${esc(notice)}</p>` : "";
   }
 
-  /* ---------- 파일 지도 배치 ---------- */
+  /* ---------- 배치 ---------- */
 
-  function buildFiles(data) {
-    const drawn = new Set(data.nodes.map((n) => n.file));
-    const files = data.files.filter((f) => f.symbols > 0 && drawn.has(f.path))
-      .sort((a, b) => b.symbols - a.symbols).slice(0, MAX_FILES);
-    const index = new Map(files.map((f, i) => [f.path, i]));
-    const weight = new Map();
-    for (const l of data.links) {
-      const a = index.get(data.nodes[l.source]?.file), b = index.get(data.nodes[l.target]?.file);
-      if (a === undefined || b === undefined || a === b) continue;
-      const key = a < b ? `${a}-${b}` : `${b}-${a}`;
-      weight.set(key, (weight.get(key) || 0) + 1);
-    }
-    state.fileLinks = [...weight].map(([key, w]) => { const [a, b] = key.split("-").map(Number); return { a, b, w }; });
-    // 점균처럼 약한 관은 끊는다: 모든 파일을 잇는 가장 굵은 뼈대(최대 신장 트리)와 상위 25% 관만 남긴다
-    const byWeight = [...state.fileLinks].sort((p, q) => q.w - p.w);
-    const cut = byWeight[Math.floor(byWeight.length * 0.25)]?.w ?? Infinity;
-    const root = new Map();
-    const find = (x) => { while (root.has(x) && root.get(x) !== x) x = root.get(x); return x; };
-    for (const l of byWeight) {
-      const ra = find(l.a), rb = find(l.b);
-      l.kept = l.w >= cut || ra !== rb;
-      if (ra !== rb) root.set(ra, rb);
-    }
-    state.files = files.map((f, i) => {
-      const angle = i * 2.399;  // 황금각으로 흩어 놓고 시작
-      return { ...f, x: Math.cos(angle) * (60 + i * 8), y: Math.sin(angle) * (60 + i * 8), vx: 0, vy: 0,
-        r: 5 + Math.sqrt(f.symbols) * 2.2, test: isTestFile(f.path) };
+  function buildSim(data) {
+    const files = data.files.map((f) => f.path);
+    const fileIndex = new Map(files.map((f, i) => [f, i]));
+    const maxDegree = Math.max(1, ...data.nodes.map((n) => n.degree));
+    const count = data.nodes.length;
+    state.nodes = data.nodes.map((n, i) => {
+      // 파일별로 부챗살을 나눠 놓고 시작하면 힘이 풀기 전에도 파일끼리 뭉쳐 보인다.
+      const angle = (i / Math.max(1, count)) * Math.PI * 2 * 3;
+      const radius = 40 + Math.sqrt(i + 1) * 26;
+      const fi = fileIndex.get(n.file) ?? 0;
+      return {
+        ...n, i, x: Math.cos(angle) * radius, y: Math.sin(angle) * radius, vx: 0, vy: 0,
+        r: 3.2 + 11 * Math.sqrt(n.degree / maxDegree),
+        tone: color.tones[fi % color.tones.length], fileIndex: fi,
+      };
     });
-    const F = state.files;
-    for (let step = 0, alpha = 1; step < 400; step++, alpha *= 0.99) {
-      for (let i = 0; i < F.length; i++) for (let j = i + 1; j < F.length; j++) {
-        const a = F[i], b = F[j];
+    state.links = data.links
+      .map((l) => ({ ...l, a: state.nodes[l.source], b: state.nodes[l.target] }))
+      .filter((l) => l.a && l.b);
+    const byDegree = [...state.nodes].sort((a, b) => b.degree - a.degree);
+    state.nodes.forEach((n) => { n.label = false; n.forced = false; });
+    byDegree.slice(0, 16).forEach((n) => { n.label = true; });
+    byDegree.slice(0, 4).forEach((n) => { n.forced = true; });  // 겹쳐도 이름을 남기는 허브
+    state.selected = null;
+    state.matches.clear();
+    $("#q").value = "";
+  }
+
+  function tick() {
+    const nodes = state.nodes;
+    const alpha = state.sim.alpha;
+    const charge = 5200 * alpha;
+    for (let i = 0; i < nodes.length; i++) {
+      const a = nodes[i];
+      for (let j = i + 1; j < nodes.length; j++) {
+        const b = nodes[j];
         let dx = b.x - a.x, dy = b.y - a.y;
-        const d = Math.hypot(dx, dy) || 0.01;
-        const room = a.r + b.r + 70;  // 이름표 자리까지 띄운다
-        const f = (d < room ? (room - d) * 0.5 : 0) + 1800 * alpha / (d * d);
-        dx /= d; dy /= d;
-        a.vx -= dx * f; a.vy -= dy * f; b.vx += dx * f; b.vy += dy * f;
-      }
-      for (const { a, b, w } of state.fileLinks) {
-        const p = F[a], q = F[b];
-        const dx = q.x - p.x, dy = q.y - p.y, d = Math.hypot(dx, dy) || 1;
-        const f = (d - 120) * 0.004 * Math.min(4, 1 + Math.log2(w)) * alpha;
-        p.vx += dx / d * f; p.vy += dy / d * f; q.vx -= dx / d * f; q.vy -= dy / d * f;
-      }
-      for (const n of F) {
-        n.vx -= n.x * 0.004 * alpha; n.vy -= n.y * 0.004 * alpha;
-        n.vx *= 0.6; n.vy *= 0.6; n.x += n.vx; n.y += n.vy;
+        let d2 = dx * dx + dy * dy;
+        if (d2 > 400000) continue;
+        if (d2 < 1) { d2 = 1; dx = (Math.random() - 0.5) * 0.6; dy = (Math.random() - 0.5) * 0.6; }
+        const d = Math.sqrt(d2);
+        const f = charge / d2;
+        const ux = dx / d, uy = dy / d;
+        a.vx -= ux * f; a.vy -= uy * f;
+        b.vx += ux * f; b.vy += uy * f;
       }
     }
-  }
-
-  /* ---------- 그리기 ---------- */
-
-  function el(name, attrs = {}, text) {
-    const node = document.createElementNS(NS, name);
-    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
-    if (text !== undefined) node.textContent = text;
-    return node;
-  }
-
-  function size() {
-    return { w: Math.max(1, svg.clientWidth), h: Math.max(1, svg.clientHeight) };
-  }
-
-  function render() {
-    svg.innerHTML = "";
-    if (!state.data) return;
-    // 관과 덩어리를 흐렸다가 알파를 다시 세우면 만나는 자리가 점균처럼 녹아 붙는다(goo 필터)
-    svg.innerHTML = `<defs><filter id="goo" x="-10%" y="-10%" width="120%" height="120%">`
-      + `<feGaussianBlur in="SourceGraphic" stdDeviation="2.2" result="b"/>`
-      + `<feColorMatrix in="b" mode="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 14 -5" result="g"/>`
-      + `<feComposite in="SourceGraphic" in2="g" operator="atop"/></filter></defs>`;
-    if (state.node) drawEgo(state.node); else drawFiles();
-  }
-
-  function slimeLayer() {
-    return el("g", { class: "slime", filter: "url(#goo)", "aria-hidden": "true" });
-  }
-
-  // 관 하나: 곧은 선 대신 살짝 휜 곡선. 휘는 방향은 두 끝 좌표로 정해 다시 그려도 같다.
-  function tube(x1, y1, x2, y2, width, cls = "") {
-    const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy) || 1;
-    const bend = (((Math.round(x1 * 7 + y2 * 13) % 7) - 3) / 3) * Math.min(40, len * 0.12);
-    const mx = (x1 + x2) / 2 - (dy / len) * bend, my = (y1 + y2) / 2 + (dx / len) * bend;
-    return el("path", { d: `M${x1},${y1} Q${mx},${my} ${x2},${y2}`, class: `tube ${cls}`, "stroke-width": width });
-  }
-
-  function drawFiles() {
-    const { w, h } = size();
-    const F = state.files;
-    if (!F.length) return;
-    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    for (const n of F) { x0 = Math.min(x0, n.x - n.r); x1 = Math.max(x1, n.x + n.r); y0 = Math.min(y0, n.y - n.r); y1 = Math.max(y1, n.y + n.r + 18); }
-    const top = 64, pad = 56;
-    const k = Math.min(1.4, (w - pad * 2) / Math.max(1, x1 - x0), (h - top - pad) / Math.max(1, y1 - y0));
-    const X = (x) => w / 2 + (x - (x0 + x1) / 2) * k;
-    const Y = (y) => top + (h - top - pad / 2) / 2 + (y - (y0 + y1) / 2) * k;
-    const sel = state.file ? F.find((f) => f.path === state.file) : null;
-    const near = new Set();
-    for (const { a, b } of state.fileLinks) { if (F[a] === sel) near.add(F[b]); if (F[b] === sel) near.add(F[a]); }
-
-    const rad = (f) => Math.max(4, f.r * Math.min(1, k + 0.2));
-    // 관 굵기 = 두 파일 사이 호출 수. 고른 파일이 있으면 그 파일의 관만 노랗게 남는다.
-    const slime = slimeLayer();
-    const tubes = [...state.fileLinks].sort((p, q) => p.w - q.w);
-    for (const { a, b, w: weight, kept } of tubes) {
-      const p = F[a], q = F[b];
-      const on = !sel || p === sel || q === sel;
-      if (!kept && !(sel && on)) continue;  // 끊긴 관은 고른 파일의 것만 다시 보인다
-      slime.append(tube(X(p.x), Y(p.y), X(q.x), Y(q.y), Math.min(9, 2.2 + Math.log2(weight + 1) * 1.3),
-        on ? (p.test || q.test ? "test" : "") : "dim"));
+    for (const link of state.links) {
+      const a = link.a, b = link.b;
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const d = Math.sqrt(dx * dx + dy * dy) || 1;
+      const rest = 74 + a.r + b.r;
+      const f = (d - rest) * 0.012 * alpha;
+      const ux = dx / d, uy = dy / d;
+      a.vx += ux * f; a.vy += uy * f;
+      b.vx -= ux * f; b.vy -= uy * f;
     }
-    for (const f of F) {
-      const cls = ["blob", f.test ? "test" : "", f === sel ? "sel" : "", sel && f !== sel && !near.has(f) ? "dim" : ""].join(" ");
-      slime.append(el("circle", { cx: X(f.x), cy: Y(f.y), r: rad(f) * 1.15, class: cls }));
+    for (const n of nodes) {
+      if (n.fixed) { n.vx = 0; n.vy = 0; continue; }
+      n.vx -= n.x * 0.0009 * alpha;
+      n.vy -= n.y * 0.0009 * alpha;
+      n.vx *= 0.82; n.vy *= 0.82;
+      const speed = Math.hypot(n.vx, n.vy);
+      if (speed > 12) { n.vx *= 12 / speed; n.vy *= 12 / speed; }
+      n.x += n.vx; n.y += n.vy;
     }
-    svg.append(slime);
-
-    // 이름표는 큰 파일부터 자리를 잡고, 겹치면 작은 쪽 이름을 숨긴다(좁은 화면). 고른 파일과 이웃은 늘 보인다.
-    const shown = new Set(), boxes = [];
-    const order = [...F].sort((a, b) => (b === sel || near.has(b)) - (a === sel || near.has(a)) || b.symbols - a.symbols);
-    for (const f of order) boxes.push({ x1: X(f.x) - rad(f), x2: X(f.x) + rad(f), y1: Y(f.y) - rad(f), y2: Y(f.y) + rad(f) });
-    for (const f of order) {
-      const half = base(f.path).length * 3.4, y = Y(f.y) + rad(f) + 4;
-      const box = { x1: X(f.x) - half, x2: X(f.x) + half, y1: y, y2: y + 14 };
-      const own = boxes.filter((o) => !(o.x1 === X(f.x) - rad(f) && o.y1 === Y(f.y) - rad(f)));
-      const crowded = own.some((o) => !(box.x2 < o.x1 || box.x1 > o.x2 || box.y2 < o.y1 || box.y1 > o.y2));
-      if (crowded && f !== sel && !near.has(f)) continue;
-      shown.add(f);
-      boxes.push(box);
-    }
-
-    const dots = el("g", { class: "files" });
-    for (const f of F) {
-      const cls = ["file", f.test ? "test" : "", f === sel ? "sel" : "", sel && f !== sel && !near.has(f) ? "dim" : ""].join(" ");
-      const g = el("g", { class: cls, transform: `translate(${X(f.x)},${Y(f.y)})`, tabindex: 0, role: "button",
-        "aria-label": `${f.path}, 심볼 ${f.symbols}개` });
-      g.append(el("title", {}, `${f.path} · 심볼 ${f.symbols}개`));
-      g.append(el("circle", { r: rad(f) + 4 }));  // 누르는 자리(보이는 덩어리는 slime 층에 있다)
-      if (shown.has(f)) g.append(el("text", { y: rad(f) * 1.15 + 15, "text-anchor": "middle" }, base(f.path)));
-      g.addEventListener("click", () => choose(f.path, null));
-      g.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); choose(f.path, null); } });
-      dots.append(g);
-    }
-    svg.append(dots);
+    state.sim.alpha = alpha * 0.985;
   }
 
-  function nodeOf(item) {
-    return state.data.nodes.find((n) => n.name === item.name && n.file === item.file) || null;
+  function presettle(steps) {
+    state.sim.alpha = 1;
+    for (let i = 0; i < steps; i++) tick();
   }
 
-  function drawEgo(n) {
-    const { w, h } = size();
-    const top = 72;
-    const cx = w / 2, cy = top + (h - top) * 0.36;
-    const colL = Math.max(150, w * 0.2), colR = w - Math.max(150, w * 0.2);
-    const g = el("g", { class: "ego" });
-    const slime = slimeLayer();
-    g.append(slime);
-
-    const STEP = 52;
-    const heading = (title, shown, total, x, y, anchor) => g.append(el("text", { x, y, class: "col", "text-anchor": anchor },
-      `${title} ${total > shown ? `${shown} / ${total}` : shown}`));
-    // 호출자·피호출자: 고른 심볼 높이를 가운데로 세로 한 줄
-    const column = (title, items, total, x, anchor, toCenter) => {
-      if (!items.length) return;
-      const y0 = cy - (STEP * (items.length - 1)) / 2;
-      heading(title, items.length, total, x, y0 - 30, anchor);
-      items.forEach((it, i) => {
-        const y = y0 + i * STEP;
-        const c = 0.45 * Math.abs(cx - x), s = Math.sign(cx - x);
-        slime.append(el("path", { class: "tube", "stroke-width": 4,
-          d: `M${x},${y} C${x + c * s},${y} ${cx - c * s},${cy} ${cx},${cy}` }));
-        slime.append(el("circle", { cx: x, cy: y, r: 6, class: `blob${nodeOf(it) ? "" : " test"}` }));
-        g.append(neighbour(it, x, y, anchor));
-      });
-    };
-    column("호출자", (n.callers || []).slice(0, EGO), n.caller_count || 0, colL, "end", true);
-    column("피호출자", (n.downstream || []).slice(0, EGO), n.downstream_count || 0, colR, "start", false);
-
-    // 테스트: 고른 심볼 아래로 세로 한 줄(이름이 길어 가로로 늘어놓으면 겹친다)
-    const tests = (n.tests || []).slice(0, 4);
-    if (tests.length) {
-      const ty = cy + 96;
-      heading("테스트", tests.length, n.test_count || 0, cx + 18, ty - 26, "start");
-      slime.append(tube(cx, cy, cx, ty + (tests.length - 1) * 44, 3, "test"));  // 관 하나에 테스트가 매달린다
-      tests.forEach((t, i) => {
-        const y = ty + i * 44;
-        slime.append(el("circle", { cx, cy: y, r: 5, class: "blob test" }));
-        g.append(neighbour(t, cx, y, "start"));
-      });
+  function kick(alpha) {
+    state.sim.alpha = Math.max(state.sim.alpha, alpha);
+    if (!state.sim.running) {
+      state.sim.running = true;
+      requestAnimationFrame(frame);
     }
-
-    slime.append(el("circle", { cx, cy, r: 15, class: "blob" }));
-    const me = el("g", { class: "me", transform: `translate(${cx},${cy})` });
-    me.append(el("text", { y: -26, "text-anchor": "middle", class: "name" }, n.name));
-    me.append(el("text", { y: 34, "text-anchor": "middle", class: "where" }, `${base(n.file)}:${n.line}`));
-    g.append(me);
-    svg.append(g);
   }
 
-  function neighbour(it, x, y, anchor) {
-    const target = nodeOf(it);
-    const g = el("g", { class: `nb${target ? "" : " off"}`, transform: `translate(${x},${y})` });
-    const dx = anchor === "end" ? -14 : anchor === "start" ? 14 : 0;
-    const dy = anchor === "middle" ? 16 : 0;
-    g.append(el("circle", { r: 10 }));  // 누르는 자리
-    g.append(el("text", { x: dx, y: dy - (anchor === "middle" ? 0 : 1), "text-anchor": anchor, class: "name" }, it.name));
-    g.append(el("text", { x: dx, y: dy + 14, "text-anchor": anchor, class: "where" }, `${base(it.file)}:${it.line}`));
-    g.append(el("title", {}, `${it.file}:${it.line}${target ? "" : " · 그래프에 없는 심볼"}`));
-    if (target) {
-      g.setAttribute("tabindex", 0);
-      g.setAttribute("role", "button");
-      g.addEventListener("click", () => choose(target.file, target));
-      g.addEventListener("keydown", (e) => { if (e.key === "Enter") choose(target.file, target); });
+  function frame() {
+    if (state.sim.alpha > 0.004 || state.drag) {
+      tick();
+      draw();
+      requestAnimationFrame(frame);
+    } else {
+      state.sim.running = false;
+      draw();
     }
-    return g;
   }
 
-  /* ---------- 고르기 ---------- */
+  /* ---------- 화면 ---------- */
 
-  function choose(file, node) {
-    state.file = file;
-    state.node = node;
-    $("#back").hidden = !node;
-    render();
+  function resize() {
+    const stage = canvas.parentElement;
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.max(1, Math.floor(stage.clientWidth));
+    const h = Math.max(1, Math.floor(stage.clientHeight));
+    state.size = { w, h, dpr };
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+    draw();
+  }
+
+  function toWorld(px, py) {
+    return { x: (px - state.view.x) / state.view.k, y: (py - state.view.y) / state.view.k };
+  }
+
+  function fit() {
+    if (!state.nodes.length) return;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const n of state.nodes) {
+      minX = Math.min(minX, n.x); maxX = Math.max(maxX, n.x);
+      minY = Math.min(minY, n.y); maxY = Math.max(maxY, n.y);
+    }
+    const pad = 60;
+    const k = Math.min(1.6, Math.max(0.2,
+      Math.min((state.size.w - pad * 2) / Math.max(1, maxX - minX), (state.size.h - pad * 2) / Math.max(1, maxY - minY))));
+    state.view.k = k;
+    state.view.x = state.size.w / 2 - ((minX + maxX) / 2) * k;
+    state.view.y = state.size.h / 2 - ((minY + maxY) / 2) * k;
+    draw();
+  }
+
+  function focusSet() {
+    const sel = state.selected;
+    if (!sel) return null;
+    const callers = new Set(), downstream = new Set(), tests = new Set();
+    for (const link of state.links) {
+      if (link.kind === "tests") {
+        if (link.b === sel) tests.add(link.a);
+        else if (link.a === sel) tests.add(link.b);
+      } else if (link.b === sel) callers.add(link.a);
+      else if (link.a === sel) downstream.add(link.b);
+    }
+    return { callers, downstream, tests };
+  }
+
+  function draw() {
+    if (!color) readColors();
+    const { w, h, dpr } = state.size;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    if (!state.nodes.length) return;
+    const focus = focusSet();
+    ctx.save();
+    ctx.translate(state.view.x, state.view.y);
+    ctx.scale(state.view.k, state.view.k);
+    drawLinks(focus);
+    drawNodes(focus);
+    ctx.restore();
+  }
+
+  function linkStyle(kind) {
+    if (kind === "imports") return [1.5, 3];
+    if (kind === "inherits") return [6, 3];
+    if (kind === "tests") return [1, 4];
+    return [];
+  }
+
+  function drawLinks(focus) {
+    const zoom = state.view.k;
+    const strong = zoom > 0.55 ? 1 : 0.7;
+    const searching = !focus && state.matches.size > 0;
+    const arrows = [];
+    for (const link of state.links) {
+      const near = focus && (link.a === state.selected || link.b === state.selected);
+      const lit = searching && state.matches.has(link.a) && state.matches.has(link.b);
+      ctx.beginPath();
+      ctx.setLineDash(linkStyle(link.kind));
+      ctx.lineWidth = (near ? 1.5 : 1) / zoom;
+      ctx.strokeStyle = near ? color.accent : color.line;
+      ctx.globalAlpha = focus ? (near ? 0.95 : 0.16) : searching ? (lit ? 1 : 0.12) : strong;
+      ctx.moveTo(link.a.x, link.a.y);
+      ctx.lineTo(link.b.x, link.b.y);
+      ctx.stroke();
+      if (near && link.kind !== "tests") arrows.push(link);
+    }
+    ctx.setLineDash([]);
+    // 선택 주변 선에는 방향(a → b)을 단다: 호출자에서 들어오는지, 피호출자로 나가는지
+    ctx.fillStyle = color.accent;
+    ctx.globalAlpha = 0.95;
+    const size = 6 / zoom;
+    for (const { a, b } of arrows) {
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const d = Math.hypot(dx, dy);
+      if (d < b.r + size * 2) continue;
+      const ux = dx / d, uy = dy / d;
+      const tx = b.x - ux * (b.r + 2 / zoom), ty = b.y - uy * (b.r + 2 / zoom);
+      ctx.beginPath();
+      ctx.moveTo(tx, ty);
+      ctx.lineTo(tx - ux * size - uy * size * 0.5, ty - uy * size + ux * size * 0.5);
+      ctx.lineTo(tx - ux * size + uy * size * 0.5, ty - uy * size - ux * size * 0.5);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawNodes(focus) {
+    const zoom = state.view.k;
+    const taken = [];  // 겹치는 이름표는 버린다(연결이 많은 노드가 먼저 자리를 잡는다)
+    const labels = [];
+    const dots = state.nodes.map((n) => ({ n, x1: n.x - n.r, y1: n.y - n.r, x2: n.x + n.r, y2: n.y + n.r }));
+    ctx.font = `${11 / zoom}px ui-monospace, "SF Mono", Menlo, monospace`;
+    for (const n of state.nodes) {
+      const isSel = n === state.selected;
+      const isCaller = focus && focus.callers.has(n);
+      const isDown = focus && focus.downstream.has(n);
+      const isTest = focus && focus.tests.has(n);
+      const linked = isSel || isCaller || isDown || isTest;
+      const match = state.matches.size > 0 && state.matches.has(n);
+      const dim = focus ? !(linked || match) : state.matches.size > 0 && !match;
+      const base = dim ? 0.18 : 1;  // 스포트라이트·검색 밖은 흐려진다
+      ctx.globalAlpha = base;
+
+      const r = n.r;
+      if (n.kind === "module") {  // 모듈은 속이 빈 고리
+        ctx.beginPath();
+        ctx.arc(n.x, n.y, r, 0, Math.PI * 2);
+        ctx.lineWidth = 2 / zoom;
+        ctx.strokeStyle = isSel ? color.accent : n.tone;
+        ctx.stroke();
+      } else {
+        ctx.beginPath();
+        ctx.arc(n.x, n.y, r, 0, Math.PI * 2);
+        ctx.fillStyle = isSel || isTest ? color.accent : n.tone;
+        ctx.globalAlpha = base * (isTest && !isSel ? 0.6 : 1);  // 테스트는 한 단계 옅게
+        ctx.fill();
+        ctx.globalAlpha = base;
+      }
+      if (n.modified) {  // 작업 중인 파일의 심볼은 테두리로 표시
+        ctx.beginPath();
+        ctx.arc(n.x, n.y, r + 3 / zoom, 0, Math.PI * 2);
+        ctx.strokeStyle = color.accent;
+        ctx.lineWidth = 1.4 / zoom;
+        ctx.stroke();
+      }
+      if (n === state.hovered) {
+        ctx.beginPath();
+        ctx.arc(n.x, n.y, r + 2 / zoom, 0, Math.PI * 2);
+        ctx.strokeStyle = color.ink;
+        ctx.lineWidth = 1 / zoom;
+        ctx.stroke();
+      }
+      const isHover = n === state.hovered;
+      const showLabel = (isSel || isHover || match || n.label) && (!focus || linked || match);
+      if (showLabel) labels.push({ n, isSel, isHover, alpha: base, rank: isHover || isSel ? 0 : match ? 1 : 2 });
+    }
+    // 노드를 다 그린 다음 이름표를 올린다(나중 노드가 앞 이름표를 덮지 않게). 호버·선택이 먼저 자리를 잡는다.
+    labels.sort((p, q) => p.rank - q.rank || q.n.degree - p.n.degree);
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    const fewMatches = state.matches.size > 0 && state.matches.size <= 40;  // 일치가 적으면 겹쳐도 이름을 다 보인다
+    for (const { n, isSel, isHover, alpha, rank } of labels) {
+      const lx = n.x + n.r + 5 / zoom;
+      const sub = isHover ? `${shortFile(n.file)}:${n.line}` : "";
+      const width = Math.max(ctx.measureText(n.name).width, sub ? ctx.measureText(sub).width : 0);
+      const box = { x1: lx, y1: n.y - 6.5 / zoom, x2: lx + width, y2: n.y + (sub ? 19.5 : 6.5) / zoom };
+      const hits = (t) => !(box.x2 < t.x1 || box.x1 > t.x2 || box.y2 < t.y1 || box.y1 > t.y2);
+      const crowded = taken.some(hits) || dots.some((d) => d.n !== n && hits(d));
+      if (crowded && !n.forced && !isSel && !isHover && !(fewMatches && rank === 1)) continue;
+      taken.push(box);
+      ctx.globalAlpha = alpha;
+      ctx.lineWidth = 3 / zoom;
+      ctx.strokeStyle = color.paper;
+      ctx.strokeText(n.name, lx, n.y);
+      ctx.fillStyle = isSel ? color.accent : color.ink;
+      ctx.fillText(n.name, lx, n.y);
+      if (sub) {
+        const sy = n.y + 13 / zoom;
+        ctx.strokeText(sub, lx, sy);
+        ctx.fillStyle = color.mute;
+        ctx.fillText(sub, lx, sy);
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  /* ---------- 선택·팩 ---------- */
+
+  function selectNode(node) {
+    state.selected = node;
+    if (node) state.matches.clear();
     showPack();
+    draw();
+  }
+
+  function shortFile(path) {
+    const parts = String(path).split("/");
+    return parts.length > 1 ? `…/${parts.slice(-2).join("/")}` : path;
   }
 
   async function showPack() {
-    const file = state.file, node = state.node;
-    const target = node ? node.name : file || "";
+    const node = state.selected;
+    // 모듈 노드는 그 파일의 팩, 심볼 노드는 그 심볼의 팩, 고른 것이 없으면 레포 지도
+    const target = !node ? "" : node.kind === "module" ? node.file : node.name;
     const key = `${state.repo}\u0000${target}`;
     let pack = packs.get(key);
     if (!pack) {
@@ -326,16 +408,17 @@
       }
       packs.set(key, pack);
     }
-    if (state.file !== file || state.node !== node || !state.data) return;  // 그사이 다른 것을 골랐다
-    $("#pack").innerHTML = renderPack(pack, file, node);
+    if (state.selected !== node || !state.data) return;  // 그사이 다른 것을 골랐다
+    $("#pack").innerHTML = renderPack(pack, node);
   }
 
-  function renderPack(pack, file, node) {
+  function renderPack(pack, node) {
     if (!pack.available) return `<p class="empty">팩을 만들지 못했습니다.</p>`;
     const cmd = pack.cmd === "map" ? "ctxmap map" : `ctxmap focus ${pack.target}`;
-    const title = node ? node.name : file ? base(file) : state.data.repo;
-    const loc = node ? `<code>${esc(node.file)}:${node.line}</code>` : file ? `<code>${esc(file)}</code>`
-      : "레포 지도입니다. 파일을 누르면 그 파일의 팩으로 바뀝니다.";
+    const isFile = node && node.kind === "module";
+    const title = !node ? state.data.repo : isFile ? node.file.split("/").pop() : node.name;
+    const loc = !node ? "레포 지도입니다. 노드를 누르면 그 심볼의 팩으로 바뀝니다."
+      : isFile ? `<code>${esc(node.file)}</code>` : `<code>${esc(node.file)}:${node.line}</code>`;
     const kept = pack.sections.filter((s) => s.kept);
     const bar = kept.map((s) => `<i style="width:${(100 * s.tokens / pack.budget).toFixed(2)}%"></i>`).join("");
     const name = (s) => SECTION[s.name] || s.name;
@@ -344,9 +427,8 @@
       : `<div class="sec out"><span>${esc(name(s))}</span><span>${fmt(s.tokens)} · 빠짐</span></div>`).join("");
     const dropped = pack.sections.some((s) => !s.kept);
     const r = pack.resolved;
-    const note = node && r && (r.file !== node.file || r.line !== node.line)
+    const note = node && !isFile && r && (r.file !== node.file || r.line !== node.line)
       ? `<p class="note">이 이름으로는 <code>${esc(r.file)}:${r.line}</code>의 정의가 잡힙니다.</p>` : "";
-    const syms = file && !node ? fileSymbols(file) : "";
     return `<div class="head">`
       + `<p class="what">에이전트가 <code>${esc(cmd)}</code>로 받는 것</p>`
       + `<h1 class="title">${esc(title)}</h1><p class="loc">${loc}</p>`
@@ -354,48 +436,146 @@
       + `<div class="meter" role="img" aria-label="예산 ${fmt(pack.budget)} 토큰 중 ${fmt(pack.tokens)}">${bar}</div>`
       + (dropped ? `<p class="why">예산을 넘는 첫 섹션부터 아래는 빠집니다.</p>` : "")
       + note + `</div>`
-      + syms
+      + (isFile ? fileSymbols(node.file) : "")
       + `<div class="secs">${rows}</div>`;
   }
 
   function fileSymbols(file) {
-    const list = state.data.nodes.filter((n) => n.file === file && n.kind !== "module")
+    const list = state.nodes.filter((n) => n.file === file && n.kind !== "module")
       .sort((a, b) => b.degree - a.degree).slice(0, 16);
     if (!list.length) return "";
     return `<div class="syms"><p>심볼</p>${list.map((n) =>
-      `<button type="button" data-id="${n.id}">${esc(n.name)}</button>`).join("")}</div>`;
+      `<button type="button" data-node="${n.i}">${esc(n.name)}</button>`).join("")}</div>`;
   }
 
   $("#pack").addEventListener("click", (e) => {
-    const btn = e.target.closest("button[data-id]");
-    if (!btn) return;
-    const n = state.data.nodes.find((x) => String(x.id) === btn.dataset.id);
-    if (n) choose(n.file, n);
+    const btn = e.target.closest("button[data-node]");
+    const node = btn && state.nodes[Number(btn.dataset.node)];
+    if (!node) return;
+    selectNode(node);
+    center(node);
   });
+
+  function center(node) {
+    state.view.x = state.size.w / 2 - node.x * state.view.k;
+    state.view.y = state.size.h / 2 - node.y * state.view.k;
+    draw();
+  }
 
   /* ---------- 입력 ---------- */
 
-  $("#back").addEventListener("click", () => choose(state.file, null));
+  function hitTest(px, py) {
+    const p = toWorld(px, py);
+    let best = null, bestD = Infinity;
+    for (const n of state.nodes) {
+      const d = Math.hypot(n.x - p.x, n.y - p.y);
+      const reach = n.r + 6 / state.view.k;
+      if (d <= reach && d < bestD) { best = n; bestD = d; }
+    }
+    return best;
+  }
+
+  function pointerPos(e) {
+    const rect = canvas.getBoundingClientRect();
+    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  }
+
+  canvas.addEventListener("pointerdown", (e) => {
+    if (!state.nodes.length) return;
+    const p = pointerPos(e);
+    const node = hitTest(p.x, p.y);
+    canvas.setPointerCapture(e.pointerId);
+    canvas.classList.add("dragging");
+    if (node) {
+      const w = toWorld(p.x, p.y);
+      state.drag = { node, dx: node.x - w.x, dy: node.y - w.y, moved: 0, start: p };
+      node.fixed = true;
+    } else {
+      state.drag = { pan: true, start: p, origin: { ...state.view }, moved: 0 };
+    }
+  });
+
+  canvas.addEventListener("pointermove", (e) => {
+    const p = pointerPos(e);
+    if (state.drag) {
+      const drag = state.drag;
+      drag.moved += Math.hypot(p.x - (drag.last ? drag.last.x : drag.start.x), p.y - (drag.last ? drag.last.y : drag.start.y));
+      drag.last = p;
+      if (drag.node) {
+        const w = toWorld(p.x, p.y);
+        drag.node.x = w.x + drag.dx;
+        drag.node.y = w.y + drag.dy;
+        kick(0.35);
+      } else {
+        state.view.x = drag.origin.x + (p.x - drag.start.x);
+        state.view.y = drag.origin.y + (p.y - drag.start.y);
+        draw();
+      }
+      return;
+    }
+    const hit = hitTest(p.x, p.y);
+    if (hit !== state.hovered) {
+      state.hovered = hit;
+      canvas.style.cursor = hit ? "pointer" : "grab";
+      draw();
+    }
+  });
+
+  canvas.addEventListener("pointerup", (e) => {
+    const drag = state.drag;
+    state.drag = null;
+    canvas.classList.remove("dragging");
+    if (!drag) return;
+    if (drag.node) drag.node.fixed = false;
+    if (drag.moved < 5) selectNode(drag.node || null);
+  });
+
+  canvas.addEventListener("pointercancel", () => {
+    if (state.drag && state.drag.node) state.drag.node.fixed = false;
+    state.drag = null;
+    canvas.classList.remove("dragging");
+  });
+
+  canvas.addEventListener("wheel", (e) => {
+    if (!state.nodes.length) return;
+    e.preventDefault();
+    const p = pointerPos(e);
+    const before = toWorld(p.x, p.y);
+    const factor = Math.exp(-e.deltaY * 0.0015);
+    state.view.k = Math.min(4, Math.max(0.25, state.view.k * factor));
+    state.view.x = p.x - before.x * state.view.k;
+    state.view.y = p.y - before.y * state.view.k;
+    draw();
+  }, { passive: false });
+
+  canvas.addEventListener("dblclick", () => fit());
 
   $("#q").addEventListener("input", (e) => {
     const q = e.target.value.trim().toLowerCase();
+    state.matches.clear();
+    if (q) {
+      for (const n of state.nodes) {
+        if (n.name.toLowerCase().includes(q) || n.file.toLowerCase().includes(q)) state.matches.add(n);
+      }
+      if (state.selected) { state.selected = null; showPack(); }  // 검색이 스포트라이트를 대신한다
+    }
     state.cursor = -1;
-    state.matches = q && state.data ? state.data.nodes.filter((n) => n.kind !== "module" && n.name.toLowerCase().includes(q))
-      .sort((a, b) => (a.name.toLowerCase() === q ? -1 : 0) - (b.name.toLowerCase() === q ? -1 : 0) || b.degree - a.degree) : [];
+    draw();
   });
 
   $("#q").addEventListener("keydown", (e) => {
-    if (e.key !== "Enter" || !state.matches.length) return;
-    state.cursor = (state.cursor + (e.shiftKey ? -1 : 1) + state.matches.length) % state.matches.length;  // Enter 다음, Shift+Enter 이전
-    const n = state.matches[state.cursor];
-    choose(n.file, n);
+    if (e.key !== "Enter") return;
+    const hits = [...state.matches].sort((a, b) => b.degree - a.degree);
+    if (!hits.length) return;
+    state.cursor = (state.cursor + (e.shiftKey ? -1 : 1) + hits.length) % hits.length;  // Enter 다음, Shift+Enter 이전
+    const node = hits[state.cursor];
+    state.selected = node;
+    showPack();
+    center(node);
   });
 
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") {
-      e.target.blur?.();
-      if (state.node) choose(state.file, null); else if (state.file) choose(null, null);
-    }
+    if (e.key === "Escape") { selectNode(null); e.target.blur?.(); }
     if (e.key === "/" && !["INPUT", "SELECT"].includes(document.activeElement?.tagName)) {
       e.preventDefault();
       $("#q").focus();
@@ -404,21 +584,29 @@
 
   $("#repo").addEventListener("change", (e) => load(e.target.value));
 
-  new ResizeObserver(() => render()).observe(svg);
+  window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+    readColors();
+    for (const n of state.nodes) n.tone = color.tones[n.fileIndex % color.tones.length];
+    draw();
+  });
+
+  new ResizeObserver(resize).observe(canvas.parentElement);
 
   /* ---------- 시작 ---------- */
 
   async function init() {
+    readColors();
+    resize();
     let data;
     try {
       data = await getJSON("/api/repos");
     } catch (err) {
-      return showEmpty(`레포 목록을 읽지 못했습니다 (${esc(err.message)}).`);
+      return showEmpty(`레포 목록을 못 읽었습니다 (${esc(err.message)}).`);
     }
     state.repos = data.repos || [];
     fillRepos();
     if (!state.repos.length) {
-      return showEmpty("색인이 있는 레포가 없습니다.<br>레포 루트에서 <code>ctxmap map</code>을 한 번 돌린 뒤 다시 열면 나타납니다.");
+      return showEmpty("색인이 있는 레포가 없습니다.<br>레포 루트에서 <code>ctxmap map</code>을 한 번 돌린 뒤 다시 열면 여기에 나타납니다.");
     }
     let last = null;
     try { last = localStorage.getItem("ctxmap.ui.repo"); } catch (_) { /* 무시 */ }

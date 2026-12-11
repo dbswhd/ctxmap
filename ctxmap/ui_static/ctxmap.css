@@ -1,10 +1,10 @@
 /* ctxmap ui
    오른쪽이 주인공: 에이전트가 `ctxmap map` / `ctxmap focus`로 받는 글과 그 토큰.
-   왼쪽은 황색망사점균의 관망처럼 그린다: 파일은 먹이 덩어리, 파일 사이 호출이 많을수록 관이 굵다.
-   색은 점균 노랑 하나. 도형은 --slime, 글자에 쓸 때는 대비가 나오는 --slime-ink. */
+   왼쪽은 심볼 그래프(캔버스). 노드 색은 파일별 회색 단계(--tone-*), 고른 것만 파랑. */
 :root {
   --bg: #ffffff; --text: #16181d; --sub: #6a6f78; --faint: #a3a8b0; --rule: #e7e9ec; --well: #f1f2f4;
-  --slime: #e6ad00; --slime-ink: #8a6100; --slime-pale: #f3e0a0; --tube-dim: #f4eedc;
+  --blue: #2f5bea;
+  --tone-1: #16181d; --tone-2: #3d4048; --tone-3: #61656e; --tone-4: #858a93; --tone-5: #a8adb5;
   --sans: -apple-system, BlinkMacSystemFont, "Pretendard", "Apple SD Gothic Neo", "Noto Sans KR", "Segoe UI", sans-serif;
   --code: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   color-scheme: light;
@@ -12,7 +12,8 @@
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #111317; --text: #e8eaed; --sub: #9aa0a8; --faint: #5f656e; --rule: #262a30; --well: #1c1f24;
-    --slime: #f0bf2a; --slime-ink: #f0bf2a; --slime-pale: #7a6420; --tube-dim: #2a261b;
+    --blue: #7c9bff;
+    --tone-1: #e8eaed; --tone-2: #c6cad0; --tone-3: #a3a8b0; --tone-4: #858a93; --tone-5: #656a73;
     color-scheme: dark;
   }
 }
@@ -20,7 +21,7 @@
 html, body { height: 100%; margin: 0; }
 body { background: var(--bg); color: var(--text); font: 14px/1.5 var(--sans); -webkit-font-smoothing: antialiased; }
 button, input, select { font: inherit; color: inherit; }
-:focus-visible { outline: 2px solid var(--slime-ink); outline-offset: 2px; }
+:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 
 main { height: 100%; display: grid; grid-template-columns: minmax(0, 1fr) minmax(380px, 34%); }
 
@@ -34,36 +35,9 @@ select, input[type="search"] {
 }
 select[hidden] { display: none; }
 input[type="search"] { width: 220px; }
-input[type="search"]:focus, select:focus { border-color: var(--slime-ink); outline: none; }
-#back { height: 32px; padding: 0 12px; border: 1px solid var(--rule); border-radius: 8px; background: var(--bg); font-size: 13px; cursor: pointer; }
-#back:hover { border-color: var(--slime-ink); color: var(--slime-ink); }
-#back[hidden] { display: none; }
-
-#graph { display: block; width: 100%; height: 100%; font-family: var(--sans); }
-#graph .slime .tube { fill: none; stroke: var(--slime); stroke-linecap: round; }
-#graph .slime .tube.dim { stroke: var(--tube-dim); }
-#graph .slime .tube.test { stroke: var(--slime-pale); }
-#graph .slime .blob { fill: var(--slime); }
-#graph .slime .blob.test { fill: var(--slime-pale); }
-#graph .slime .blob.dim { fill: var(--tube-dim); }
-#graph .slime .blob.sel { fill: var(--slime-ink); }
-#graph .file { cursor: pointer; }
-#graph .file circle { fill: transparent; }
-#graph .file text { font-size: 12px; fill: var(--text); paint-order: stroke; stroke: var(--bg); stroke-width: 4px; }
-#graph .file.test text { fill: var(--sub); }
-#graph .file:hover text, #graph .file:focus text { fill: var(--slime-ink); }
-#graph .file.sel text { fill: var(--slime-ink); font-weight: 650; }
-#graph .file.dim text { fill: var(--faint); }
-#graph :focus { outline: none; }
-#graph .col { font-size: 12px; fill: var(--sub); }
-#graph .me circle { fill: transparent; }
-#graph .me .name { font-size: 17px; font-weight: 650; fill: var(--text); }
-#graph .me .where, #graph .nb .where { font-size: 11px; fill: var(--sub); font-family: var(--code); }
-#graph .nb circle { fill: transparent; }
-#graph .nb .name { font-size: 13px; fill: var(--text); }
-#graph .nb:not(.off) { cursor: pointer; }
-#graph .nb:not(.off):hover .name, #graph .nb:focus .name { fill: var(--slime-ink); }
-#graph .nb.off .name { fill: var(--sub); }
+input[type="search"]:focus, select:focus { border-color: var(--blue); outline: none; }
+#graph { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; }
+#graph.dragging { cursor: grabbing; }
 .hint { position: absolute; inset: 0; margin: auto; height: fit-content; max-width: 34ch; text-align: center; color: var(--sub); line-height: 1.8; }
 .hint[hidden] { display: none; }
 .hint code { font: 13px var(--code); color: var(--text); }
@@ -80,10 +54,10 @@ input[type="search"]:focus, select:focus { border-color: var(--slime-ink); outli
 .tokens b { font-size: 28px; font-weight: 650; letter-spacing: -0.02em; }
 .tokens span { color: var(--sub); }
 .meter { display: flex; gap: 2px; height: 8px; border-radius: 4px; overflow: hidden; background: var(--well); }
-.meter i { display: block; height: 100%; background: var(--slime); }
-.meter i:nth-child(even) { background: color-mix(in srgb, var(--slime) 70%, var(--bg)); }
+.meter i { display: block; height: 100%; background: var(--blue); }
+.meter i:nth-child(even) { background: color-mix(in srgb, var(--blue) 70%, var(--bg)); }
 .why { margin: 10px 0 0; font-size: 13px; color: var(--sub); }
-.note { margin: 10px 0 0; font-size: 13px; color: var(--slime-ink); overflow-wrap: anywhere; }
+.note { margin: 10px 0 0; font-size: 13px; color: var(--blue); overflow-wrap: anywhere; }
 .note code { font: 12.5px var(--code); }
 
 /* 섹션: 이름 · 토큰. 들어간 것은 눌러서 본문을 펼친다 */
@@ -100,7 +74,7 @@ input[type="search"]:focus, select:focus { border-color: var(--slime-ink); outli
 .syms { padding: 14px 24px 4px; display: flex; flex-wrap: wrap; gap: 6px; }
 .syms p { flex-basis: 100%; margin: 0 0 2px; color: var(--sub); font-size: 13px; }
 .syms button { padding: 3px 10px; border: 1px solid var(--rule); border-radius: 999px; background: var(--bg); font-size: 13px; cursor: pointer; }
-.syms button:hover { border-color: var(--slime-ink); color: var(--slime-ink); }
+.syms button:hover { border-color: var(--blue); color: var(--blue); }
 .empty { padding: 22px 24px; color: var(--sub); }
 
 @media (max-width: 860px) {

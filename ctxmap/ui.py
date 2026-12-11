@@ -472,9 +472,8 @@ def render_page() -> bytes:
 <b class="mark">ctxmap</b>
 <select id="repo" aria-label="레포"></select>
 <input id="q" type="search" placeholder="심볼 이름 + Enter" aria-label="심볼 찾기" autocomplete="off" spellcheck="false">
-<button id="back" type="button" hidden>← 파일 지도</button>
 </header>
-<svg id="graph" role="group" aria-label="파일 지도. 파일이나 심볼을 누르면 그 focus 팩이 오른쪽에 나온다"></svg>
+<canvas id="graph" aria-label="심볼 그래프. 노드를 누르면 그 심볼의 focus 팩이 오른쪽에 나온다"></canvas>
 <p class="hint" id="hint">불러오는 중…</p>
 </section>
 <aside class="pack" id="pack" aria-live="polite"></aside>
