@@ -5,7 +5,9 @@ out and drawn with the same rules as `ctxmap/ui_static/ctxmap.js`: the force
 simulation runs 240 steps, the result is fitted to the canvas, links are
 weighed by zoom, labels are drawn in a second pass after every node and lose
 to a crowd, the selected node's edges get arrowheads, and the palette is the
-viewer's own (paper, ink, one accent).
+viewer's own: a node takes its file's colour (the eight files with the most
+symbols get a hue, other files grey, tests pale grey), an edge takes the
+calling file's colour, and the selection is blue. A key sits bottom-left.
 
 Refresh the README pictures after the code moves:
 
@@ -19,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import re
 import sys
 from pathlib import Path
 
@@ -32,13 +35,20 @@ W, H = 800, 450           # logical stage size the viewer draws at
 SS = 4                    # supersampling
 PAD = 60
 
-PAPER = (244, 243, 239)
-INK = (20, 20, 20)
-LINE = (222, 219, 211)
-ACCENT = (181, 88, 26)
-TONES = [(20, 20, 20), (61, 58, 52), (97, 93, 85), (133, 128, 117), (168, 162, 151)]
+# light palette of ctxmap/ui_static/ctxmap.css (--bg --text --sub --rule --blue --cat-* --faint --tone-test)
+hexrgb = lambda h: tuple(int(h[i:i + 2], 16) for i in (1, 3, 5))  # noqa: E731
+PAPER = hexrgb("#ffffff")
+INK = hexrgb("#16181d")
+MUTE = hexrgb("#6a6f78")
+LINE = hexrgb("#e7e9ec")
+ACCENT = hexrgb("#2f5bea")
+CATS = [hexrgb(h) for h in ("#d9730d", "#1f9d6b", "#8b5cf6", "#dc3d4b", "#b08900", "#db4fa0", "#8a6a4a", "#0f9aa8")]
+OTHER = hexrgb("#a3a8b0")
+TEST = hexrgb("#d3d6db")
+TEST_FILE = re.compile(r"(^|/)(tests?|__tests__)/|(^|/)test_[^/]*$|_test\.\w+$|\.(test|spec)\.\w+$")  # isTestFile() in ctxmap.js
 DASHES = {"calls": (), "imports": (1.5, 3), "inherits": (6, 3), "tests": (1, 4)}
-FONT_PATH = "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf"
+FONT_PATHS = ["/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf", "/System/Library/Fonts/Menlo.ttc"]
+FONT_PATH = next((f for f in FONT_PATHS if Path(f).exists()), FONT_PATHS[0])
 
 
 def simulate(data: dict, steps: int = 240, seed: int = 7) -> dict:
@@ -105,8 +115,16 @@ def simulate(data: dict, steps: int = 240, seed: int = 7) -> dict:
         y += vy
         alpha *= 0.985
 
-    return {"x": x, "y": y, "r": r,
-            "file_index": [files.get(n["file"], 0) for n in nodes]}
+    # colour classes, as buildSim() in ctxmap.js: top 8 non-test files by symbol count
+    counts: dict[str, int] = {}
+    for n in nodes:
+        if not TEST_FILE.search(n["file"]):
+            counts[n["file"]] = counts.get(n["file"], 0) + 1
+    top = [f for f, _ in sorted(counts.items(), key=lambda kv: -kv[1])[:8]]
+    tone = [CATS[top.index(n["file"])] if n["file"] in top else TEST if TEST_FILE.search(n["file"]) else OTHER
+            for n in nodes]
+    return {"x": x, "y": y, "r": r, "tone": tone, "tinted": [n["file"] in top for n in nodes],
+            "key": top, "has_tests": any(TEST_FILE.search(n["file"]) for n in nodes)}
 
 
 def fit(place: dict) -> tuple[float, float, float]:
@@ -190,19 +208,26 @@ def render(data: dict, place: dict, selected: int | None, path: Path) -> None:
 
     canvas = Image.new("RGBA", size, PAPER + (255,))
 
-    # links — drawn white on a transparent layer, then tinted in one pass
-    faint = Image.new("RGBA", size, (0, 0, 0, 0))
+    # links — drawn white on one transparent layer per colour, then tinted: an edge takes the
+    # calling file's colour (at 45 %), grey files and tests stay the line grey
+    layers: dict[tuple, Image.Image] = {}
     near = Image.new("RGBA", size, (0, 0, 0, 0))
-    df, dn = ImageDraw.Draw(faint), ImageDraw.Draw(near)
+    dn = ImageDraw.Draw(near)
     for link in data["links"]:
         a, b = link["source"], link["target"]
         if a >= len(nodes) or b >= len(nodes):
             continue
         close = selected is not None and (a == selected or b == selected)
+        colour = place["tone"][a] if place["tinted"][a] else LINE
+        if not close and colour not in layers:
+            layers[colour] = Image.new("RGBA", size, (0, 0, 0, 0))
         width = max(1, round((1.5 if close else 1) * SS))
-        dashes(dn if close else df, (px(x[a]), py(y[a])), (px(x[b]), py(y[b])), width,
+        dashes(dn if close else ImageDraw.Draw(layers[colour]), (px(x[a]), py(y[a])), (px(x[b]), py(y[b])), width,
                [v * SS for v in DASHES.get(link["kind"], ())])
-    canvas.alpha_composite(paint(faint, LINE, int(0.16 * 255) if selected is not None else (255 if k > 0.55 else 178)))
+    strong = 1 if k > 0.55 else 0.7
+    for colour, layer in layers.items():
+        tint = 0.45 if colour != LINE else 1
+        canvas.alpha_composite(paint(layer, colour, int((0.16 if selected is not None else strong * tint) * 255)))
     if near.getbbox():
         canvas.alpha_composite(paint(near, ACCENT, int(0.95 * 255)))
 
@@ -243,7 +268,7 @@ def render(data: dict, place: dict, selected: int | None, path: Path) -> None:
                 continue
             if selected is None and not lit:
                 continue
-            tone = TONES[place["file_index"][i] % len(TONES)]
+            tone = place["tone"][i]
             cx, cy, rr = px(x[i]), py(y[i]), r[i] * k * SS
             if n["kind"] == "module":
                 d.ellipse([cx - rr, cy - rr, cx + rr, cy + rr],
@@ -281,8 +306,9 @@ def render(data: dict, place: dict, selected: int | None, path: Path) -> None:
         ly = py(y[i])
         tw = measure.textlength(nodes[i]["name"], font=font)
         box = (lx, ly - 6.5 * SS, lx + tw, ly + 6.5 * SS)
-        crowded = any(overlaps(box, t) for t in taken) or any(
-            overlaps(box, dots[j]) for j in range(len(nodes)) if j != i)
+        if not is_sel and any(overlaps(box, t) for t in taken):
+            continue  # a name never covers another name, hub or not
+        crowded = any(overlaps(box, dots[j]) for j in range(len(nodes)) if j != i)
         if crowded and not (i in forced or is_sel):
             continue
         taken.append(box)
@@ -293,6 +319,20 @@ def render(data: dict, place: dict, selected: int | None, path: Path) -> None:
                 fill=ACCENT if is_sel else INK,
                 stroke_width=max(1, round(3 * SS)), stroke_fill=PAPER)
         canvas.alpha_composite(tile, (int(lx - 5 * SS), int(ly - tile.size[1] / 2)))
+
+    # key, bottom-left: which colour is which file
+    kx, ky = 20 * SS, (H - 16) * SS
+    key = [(CATS[j], Path(f).name) for j, f in enumerate(place["key"])]
+    key += [(OTHER, "other files")] + ([(TEST, "tests")] if place["has_tests"] else [])
+    small = ImageFont.truetype(FONT_PATH, round(10 * SS))
+    kd = ImageDraw.Draw(canvas)
+    for colour, name in key:
+        tw = kd.textlength(name, font=small)
+        if kx + 12 * SS + tw > (W - 20) * SS:
+            break
+        kd.ellipse([kx, ky - 4 * SS, kx + 8 * SS, ky + 4 * SS], fill=colour)
+        kd.text((kx + 12 * SS, ky), name, font=small, anchor="lm", fill=MUTE)
+        kx += 12 * SS + tw + 14 * SS
 
     canvas.convert("RGB").save(path, optimize=True)
     print(f"{path}  {size[0]}x{size[1]}  nodes={len(nodes)} links={len(data['links'])} "

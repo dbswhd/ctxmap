@@ -381,8 +381,10 @@
       const width = Math.max(ctx.measureText(n.name).width, sub ? ctx.measureText(sub).width : 0);
       const box = { x1: lx, y1: n.y - 6.5 / zoom, x2: lx + width, y2: n.y + (sub ? 19.5 : 6.5) / zoom };
       const hits = (t) => !(box.x2 < t.x1 || box.x1 > t.x2 || box.y2 < t.y1 || box.y1 > t.y2);
-      const crowded = taken.some(hits) || dots.some((d) => d.n !== n && hits(d));
-      if (crowded && !n.forced && !isSel && !isHover && !(fewMatches && rank === 1)) continue;
+      const few = fewMatches && rank === 1;  // 검색 일치가 적으면 겹쳐도 이름을 다 보인다
+      if (!isSel && !isHover && !few && taken.some(hits)) continue;  // 그 밖에는 이름표끼리 허브라도 겹치지 않는다
+      const crowded = dots.some((d) => d.n !== n && hits(d));
+      if (crowded && !n.forced && !isSel && !isHover && !few) continue;
       taken.push(box);
       ctx.globalAlpha = alpha;
       ctx.lineWidth = 3 / zoom;
