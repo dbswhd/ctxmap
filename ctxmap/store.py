@@ -4,7 +4,7 @@ Tables (as specified):
   files(path, mtime_ns, size, lang)
   symbols(id, file, name, qualname, kind, start_line, end_line, sig)
   edges(src_id, dst_name, kind, line, member)   kind in calls | imports | inherits | tests
-  alias_calls(src_id, dst_name, dst_module, line)
+  alias_calls(src_id, dst_name, dst_module, line, kind)   kind in calls | imports
 
 The index is refreshed right before a query: `git ls-files --cached --others
 --exclude-standard` gives the tracked set plus the new files that are not
@@ -60,9 +60,11 @@ CREATE TABLE IF NOT EXISTS alias_calls(
     dst_name TEXT NOT NULL,
     dst_module TEXT NOT NULL,
     line INTEGER NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'calls',
     UNIQUE(src_id, dst_name, dst_module, line)
 );
 CREATE INDEX IF NOT EXISTS idx_alias_calls_dst ON alias_calls(dst_name);
+CREATE INDEX IF NOT EXISTS idx_alias_calls_src ON alias_calls(src_id, kind);
 """
 
 GENERATION = 0  # bumped on every update so downstream caches can invalidate
@@ -82,6 +84,11 @@ def has_alias_index(conn: sqlite3.Connection) -> bool:
     return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='alias_calls'").fetchone() is not None
 
 
+def alias_kind_column(conn: sqlite3.Connection) -> bool:
+    """Does `alias_calls` carry the `kind` column (index from v6 on)?"""
+    return "kind" in {r[1] for r in conn.execute("PRAGMA table_info(alias_calls)")}
+
+
 def connect(root: str | os.PathLike) -> sqlite3.Connection:
     path = db_path(root)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -96,6 +103,11 @@ def connect(root: str | os.PathLike) -> sqlite3.Connection:
         conn.execute("ALTER TABLE edges ADD COLUMN member INTEGER NOT NULL DEFAULT 0")  # index from before v2
     if not has_alias_index(conn):
         conn.executescript(ALIAS_SCHEMA)
+        conn.execute("DELETE FROM meta WHERE key='extractor'")
+        conn.commit()
+    elif not alias_kind_column(conn):  # index from before v6: call aliases only
+        conn.execute("ALTER TABLE alias_calls ADD COLUMN kind TEXT NOT NULL DEFAULT 'calls'")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_alias_calls_src ON alias_calls(src_id, kind)")
         conn.execute("DELETE FROM meta WHERE key='extractor'")
         conn.commit()
     # The index is a rebuildable cache: trade crash durability for speed.
@@ -234,14 +246,15 @@ def update(root: str | os.PathLike, conn: sqlite3.Connection, full: bool = False
             src = ids[e.src] if 0 <= e.src < len(ids) else (ids[0] if ids else None)
             if src is not None:
                 if e.dst_module:
-                    aliases.append((src, e.dst_name, e.dst_module, e.line))
+                    aliases.append((src, e.dst_name, e.dst_module, e.line, e.kind))
                 else:
                     rows.append((src, e.dst_name, e.kind, e.line, int(e.member)))
         conn.executemany(
             "INSERT OR IGNORE INTO edges(src_id, dst_name, kind, line, member) VALUES(?,?,?,?,?)", rows
         )
         conn.executemany(
-            "INSERT OR IGNORE INTO alias_calls(src_id, dst_name, dst_module, line) VALUES(?,?,?,?)", aliases
+            "INSERT OR IGNORE INTO alias_calls(src_id, dst_name, dst_module, line, kind) VALUES(?,?,?,?,?)",
+            aliases,
         )
         conn.execute(
             "INSERT OR REPLACE INTO files(path, mtime_ns, size, lang) VALUES(?,?,?,?)",
@@ -283,7 +296,10 @@ def recount(conn: sqlite3.Connection) -> dict[str, int]:
     modules = conn.execute("SELECT COUNT(*) FROM symbols WHERE kind='module'").fetchone()[0]
     edges = conn.execute("SELECT COUNT(*) FROM edges").fetchone()[0]
     if has_alias_index(conn):
-        edges += conn.execute("SELECT COUNT(*) FROM alias_calls").fetchone()[0]
+        # call aliases are edges; import bindings only say where a re-exported name comes from,
+        # and the statement already counts once in `edges`
+        kind = " WHERE kind='calls'" if alias_kind_column(conn) else ""
+        edges += conn.execute(f"SELECT COUNT(*) FROM alias_calls{kind}").fetchone()[0]
     counts = {"files": files, "symbols": symbols, "modules": modules, "edges": edges}
     conn.executemany(
         "INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)",

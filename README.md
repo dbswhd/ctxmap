@@ -113,11 +113,11 @@ The index is a set of tables, not a server:
 files(path, mtime_ns, size, lang)
 symbols(id, file, name, qualname, kind, start_line, end_line, sig)   -- module | function | class | method
 edges(src_id, dst_name, kind, line, member)                           -- calls | imports | inherits | tests
-alias_calls(src_id, dst_name, dst_module, line)                        -- explicit import bindings
+alias_calls(src_id, dst_name, dst_module, line, kind)                  -- explicit import bindings (calls | imports)
 meta(key, value)                                                      -- entry points, counter cache
 ```
 
-Every file gets one `module` symbol, which is the source of module-level calls and imports. Ordinary edges resolve by name and report competing definitions. When an explicit Python or relative ES named import alias resolves to one local definition, the caller pack labels that call `[import alias]`. A module alias also carries attribute calls: `import pkg.sub as m` and `from pkg import sub as m` link `m.fn()` to `fn` in `pkg/sub.py` when that file exists. The index is a cache with `journal_mode=OFF` and the next run rebuilds it if damaged.
+Every file gets one `module` symbol, which is the source of module-level calls and imports. Ordinary edges resolve by name and report competing definitions. When an explicit Python or relative ES named import alias resolves to one local definition, the caller pack labels that call `[import alias]`. A module alias also carries attribute calls: `import pkg.sub as m` and `from pkg import sub as m` link `m.fn()` to `fn` in `pkg/sub.py` when that file exists. A Python `from X import a` also records where `a` was taken from, so an import that lands on a re-export is followed one hop at a time: `pkg/__init__.py` saying `from .sub import fn` links `from pkg import fn as f; f()` to `fn` in `pkg/sub.py` (three hops at most, and no link when two modules export the same name). The index is a cache with `journal_mode=OFF` and the next run rebuilds it if damaged.
 
 ## What a pack looks like
 

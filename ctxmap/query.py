@@ -18,6 +18,7 @@ MAX_SOURCE_LINES = 140
 SNIPPET_LINES = 12  # body head shown for a downstream definition when the budget has room
 WHOLE_FILE_LINES = 120  # a file focus this short sends the file, not a pack of core symbols
 FILE_HEAD_LINES = 60   # ... and a symbol-less file too long for that sends this many lines
+_ALIAS_CHAIN = 3       # re-export hops `pkg/__init__.py` may stand between a call and its definition
 _lines_cache: dict[tuple[str, str], list[str]] = {}
 
 
@@ -524,7 +525,8 @@ def _def_of(conn: sqlite3.Connection, name: str, prefer_file: str, member: bool 
     return langs.pick_definition(rows, prefer_file, member=member)
 
 
-def _alias_definition(conn: sqlite3.Connection, name: str, module: str, family: str) -> dict | None:
+def _alias_module_file(conn: sqlite3.Connection, module: str, family: str) -> str | None:
+    """The one file a module path names (`pkg/sub` -> `pkg/sub.py` / `pkg/sub/__init__.py`)."""
     if family == "python":
         paths = [module + ext for ext in (".py", ".pyi", "/__init__.py", "/__init__.pyi")]
     elif langs.detect_lang(module):
@@ -536,13 +538,50 @@ def _alias_definition(conn: sqlite3.Connection, name: str, module: str, family: 
         return None
     placeholders = ",".join("?" * len(paths))
     files = conn.execute(f"SELECT path FROM files WHERE path IN ({placeholders})", paths).fetchall()
-    if len(files) != 1:
+    return files[0][0] if len(files) == 1 else None
+
+
+def _alias_kind_filter(conn: sqlite3.Connection, alias: str = "e") -> str:
+    """SQL guard that keeps import bindings out of a `calls` question.
+
+    Empty on an index from before v6, where every `alias_calls` row was a call and the column
+    does not exist yet - the viewer reads an old index read-only until a CLI call migrates it.
+    """
+    return f" AND {alias}.kind='calls'" if store.alias_kind_column(conn) else ""
+
+
+def _alias_definition(conn: sqlite3.Connection, name: str, module: str, family: str,
+                      hops: int = _ALIAS_CHAIN, seen: frozenset[str] = frozenset()) -> dict | None:
+    """The definition a name imported `from module` ends up at, following re-exports.
+
+    A package's `__init__.py` usually holds no definition of its own: it says `from .sub import
+    fn`, and that statement is the only record of where `fn` really lives.  So when the module
+    has no definition of the name, an unambiguous `from ... import name` there sends the lookup
+    one hop further (`kind='imports'` rows).  Only a single distinct source is followed - two
+    modules exporting the same name under it make the name say nothing - the chain stops after
+    `_ALIAS_CHAIN` hops, and a file already visited ends it, so a circular re-export cannot loop.
+    """
+    file = _alias_module_file(conn, module, family)
+    if file is None or file in seen:
         return None
     defs = conn.execute(
         "SELECT * FROM symbols WHERE file=? AND qualname=? AND kind<>'module' LIMIT 2",
-        (files[0][0], name),
+        (file, name),
     ).fetchall()
-    return _row(defs[0]) if len(defs) == 1 else None
+    if len(defs) == 1:
+        return _row(defs[0])
+    if defs or hops <= 0 or not store.alias_kind_column(conn):
+        return None
+    sources = {
+        row[0] for row in conn.execute(
+            "SELECT a.dst_module FROM alias_calls a JOIN symbols s ON s.id=a.src_id"
+            " WHERE s.file=? AND s.kind='module' AND a.kind='imports' AND a.dst_name=?",
+            (file, name),
+        )
+    }
+    if len(sources) != 1:
+        return None
+    return _alias_definition(conn, name, sources.pop(), family, hops - 1, seen | {file})
 
 
 def _alias_callers(conn: sqlite3.Connection, symbol: dict) -> list[dict]:
@@ -550,13 +589,11 @@ def _alias_callers(conn: sqlite3.Connection, symbol: dict) -> list[dict]:
     if symbol["qualname"] != name or symbol["kind"] == "module" or not store.has_alias_index(conn):
         return []
     rows = conn.execute(
-        """
-        SELECT e.line AS call_line, e.dst_module, s.id, s.file, s.name, s.qualname,
-               s.kind, s.start_line, s.end_line, s.sig
-        FROM alias_calls e JOIN symbols s ON s.id=e.src_id
-        WHERE e.dst_name=? AND s.id<>?
-        ORDER BY s.file, e.line
-        """,
+        "SELECT e.line AS call_line, e.dst_module, s.id, s.file, s.name, s.qualname,"
+        " s.kind, s.start_line, s.end_line, s.sig"
+        " FROM alias_calls e JOIN symbols s ON s.id=e.src_id"
+        " WHERE e.dst_name=? AND s.id<>?" + _alias_kind_filter(conn) +
+        " ORDER BY s.file, e.line",
         (name, symbol["id"]),
     ).fetchall()
     destination = langs.family(file)
@@ -621,7 +658,9 @@ def _callees(conn: sqlite3.Connection, src_id: int) -> list[dict]:
     if store.has_alias_index(conn):
         for row in conn.execute(
             "SELECT e.dst_name, e.dst_module, MIN(e.line), s.file FROM alias_calls e "
-            "JOIN symbols s ON s.id=e.src_id WHERE e.src_id=? GROUP BY e.dst_name, e.dst_module",
+            "JOIN symbols s ON s.id=e.src_id WHERE e.src_id=?"
+            + _alias_kind_filter(conn) +
+            " GROUP BY e.dst_name, e.dst_module",
             (src_id,),
         ):
             name, module, line, file = row

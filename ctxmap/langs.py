@@ -37,7 +37,7 @@ def detect_lang(path: str) -> str | None:
 
 
 # Bump when extraction rules change: `store.update` rebuilds an index made by another version.
-EXTRACTOR = 5
+EXTRACTOR = 6
 
 
 def family(path: str) -> str:
@@ -284,6 +284,48 @@ def _py_import_targets(node, source: bytes) -> list[str]:
             txt = _text(ch, source).lstrip(".")
             if txt:
                 out.append(txt)
+    return out
+
+
+def _resolve_py_module(module: str, rel_path: str) -> str | None:
+    """`from X import a` as the module path a file path can be built from, or None.
+
+    Absolute imports are package-rooted (`from app.core import x` -> `app/core`); a relative
+    import climbs `len(dots) - 1` directories above the importing file's own (`from .sub import`
+    in `pkg/__init__.py` -> `pkg/sub`). Climbing above the root cannot be resolved here.
+    """
+    relative = len(module) - len(module.lstrip("."))
+    if not relative:
+        return posixpath.normpath(module.replace(".", "/"))
+    parts = posixpath.dirname(rel_path).split("/") if "/" in rel_path else []
+    if relative > len(parts):
+        return None
+    parts = parts[: len(parts) - relative + 1]
+    tail = module[relative:].replace(".", "/")
+    return "/".join(part for part in (*parts, tail) if part)
+
+
+def _py_from_imports(node, source: bytes, rel_path: str) -> list[tuple[str, str]]:
+    """`from X import a, b as c` -> [(imported name, resolved module path)] - one per name.
+
+    What travels is the module each name is taken *from*, which is what a re-export chain needs:
+    `pkg/__init__.py` holding `from .sub import fn` says "fn lives in pkg/sub", so a caller of
+    `from pkg import fn` can be followed there.  The name recorded is the imported one, not the
+    local alias: a bare `f()` call already carries the name it was imported under, and following
+    an alias onward would need the mapping back that this table does not hold.
+    """
+    module = _py_import_targets(node, source)[:1]
+    if not module:
+        return []
+    path = _resolve_py_module(module[0], rel_path)
+    if not path:
+        return []
+    out: list[tuple[str, str]] = []
+    for ch in node.children_by_field_name("name"):
+        inner = ch.child_by_field_name("name") if ch.type == "aliased_import" else ch
+        name = _text(inner, source) if inner is not None else ""
+        if name and name != "*":
+            out.append((name, path))
     return out
 
 
@@ -604,6 +646,9 @@ def extract(source: bytes, lang: str, rel_path: str) -> tuple[list[RawSymbol], l
                 bound.update(_py_bound(node, source))
                 for m in _py_import_targets(node, source):
                     edges.append(RawEdge(owner, m, "imports", row + 1))
+                if t == "import_from_statement":  # `import X` binds a module: no re-export name
+                    for name, path in _py_from_imports(node, source, rel_path):
+                        edges.append(RawEdge(owner, name, "imports", row + 1, dst_module=path))
             elif t == "class_definition":
                 for b in _py_bases(node, source):
                     edges.append(RawEdge(idx if idx is not None else owner, b, "inherits", row + 1))

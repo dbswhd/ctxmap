@@ -184,9 +184,119 @@ from pkg import submod as sm
     with store.connect(tmp_path) as conn:
         store.update(tmp_path, conn)
         # The alias edge needs the call to follow its import; the name-only candidate stays.
-        assert conn.execute("SELECT COUNT(*) FROM alias_calls").fetchone()[0] == 0
+        # (the import binding itself is recorded as kind='imports', not as a call)
+        assert conn.execute("SELECT COUNT(*) FROM alias_calls WHERE kind='calls'").fetchone()[0] == 0
         assert [(row["name"], bool(row.get("import_alias")))
                 for row in _callers(conn, _symbol(conn, "pkg/submod.py", "fn"))] == [("early", False)]
+
+
+def test_reexported_name_one_hop_is_followed_to_its_definition(tmp_path):
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "__init__.py").write_text("from .sub import fn\n")
+    (tmp_path / "pkg" / "sub.py").write_text("def fn(): return 42\n")
+    (tmp_path / "main.py").write_text('''from pkg import fn as f
+
+def run():
+    return f()
+''')
+    with store.connect(tmp_path) as conn:
+        check = store.update(tmp_path, conn)
+        symbol = _symbol(conn, "pkg/sub.py", "fn")
+        assert [(row["name"], row.get("import_alias")) for row in _callers(conn, symbol)] == [("run", True)]
+        assert [(row["name"], row["hop"]) for row in query.tests_for(conn, symbol)] == []
+        callers = dict(query.focus_payload(tmp_path, conn, "pkg/sub.py", check)["sections"])["callers"]
+        assert callers.count("[import alias]") == 1
+        calls = query._callees(conn, _symbol(conn, "main.py", "run")["id"])
+        assert [(call["name"], call["definition"]["file"]) for call in calls] == [("fn", "pkg/sub.py")]
+
+
+def test_reexport_chain_two_hops_is_followed(tmp_path):
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "__init__.py").write_text("from .api import fn\n")
+    (tmp_path / "pkg" / "api.py").write_text("from .core import fn\n")
+    (tmp_path / "pkg" / "core.py").write_text("def fn(): return 42\n")
+    (tmp_path / "main.py").write_text('''from pkg import fn as f
+
+def run():
+    return f()
+''')
+    with store.connect(tmp_path) as conn:
+        store.update(tmp_path, conn)
+        symbol = _symbol(conn, "pkg/core.py", "fn")
+        assert [(row["name"], row.get("import_alias")) for row in _callers(conn, symbol)] == [("run", True)]
+        calls = query._callees(conn, _symbol(conn, "main.py", "run")["id"])
+        assert [(call["name"], call["definition"]["file"]) for call in calls] == [("fn", "pkg/core.py")]
+
+
+def test_reexport_cycle_ends_without_a_definition(tmp_path):
+    (tmp_path / "a.py").write_text("from b import fn\n")
+    (tmp_path / "b.py").write_text("from a import fn\n")
+    (tmp_path / "main.py").write_text('''from a import fn as f
+
+def run():
+    return f()
+''')
+    with store.connect(tmp_path) as conn:
+        store.update(tmp_path, conn)
+        assert query._alias_definition(conn, "fn", "a", "python") is None
+        assert query._alias_definition(conn, "fn", "b", "python") is None
+        assert query._callees(conn, _symbol(conn, "main.py", "run")["id"]) == []
+
+
+def test_a_definition_in_the_module_wins_over_its_reexport(tmp_path):
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "__init__.py").write_text('''from .sub import fn
+
+def fn():
+    return 1
+''')
+    (tmp_path / "pkg" / "sub.py").write_text("def fn(): return 42\n")
+    (tmp_path / "main.py").write_text('''from pkg import fn as f
+
+def run():
+    return f()
+''')
+    with store.connect(tmp_path) as conn:
+        store.update(tmp_path, conn)
+        assert [(row["name"], row.get("import_alias"))
+                for row in _callers(conn, _symbol(conn, "pkg/__init__.py", "fn"))] == [("run", True)]
+        assert _callers(conn, _symbol(conn, "pkg/sub.py", "fn")) == []
+
+
+def test_two_reexport_sources_leave_the_name_unlinked(tmp_path):
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "__init__.py").write_text("from .a import fn\nfrom .b import fn\n")
+    (tmp_path / "pkg" / "a.py").write_text("def fn(): return 1\n")
+    (tmp_path / "pkg" / "b.py").write_text("def fn(): return 2\n")
+    (tmp_path / "main.py").write_text('''from pkg import fn as f
+
+def run():
+    return f()
+''')
+    with store.connect(tmp_path) as conn:
+        store.update(tmp_path, conn)
+        assert query._alias_definition(conn, "fn", "pkg", "python") is None
+        assert _callers(conn, _symbol(conn, "pkg/a.py", "fn")) == []
+        assert _callers(conn, _symbol(conn, "pkg/b.py", "fn")) == []
+
+
+def test_import_bindings_never_show_up_as_callers_or_callees(tmp_path):
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "__init__.py").write_text("from .sub import fn\n")
+    (tmp_path / "pkg" / "sub.py").write_text("def fn(): return 42\n")
+    (tmp_path / "importer.py").write_text("from pkg import fn\n")
+    (tmp_path / "caller.py").write_text('''from pkg import fn as f
+
+def run():
+    return f()
+''')
+    with store.connect(tmp_path) as conn:
+        store.update(tmp_path, conn)
+        symbol = _symbol(conn, "pkg/sub.py", "fn")
+        assert [(row["file"], row["name"]) for row in _callers(conn, symbol)] == [("caller.py", "run")]
+        # the module symbol of a file that only imports the name is not a call site
+        assert query._callees(conn, _symbol(conn, "importer.py", "importer")["id"]) == []
+        assert [row["file"] for row in query.tests_for(conn, symbol)] == []
 
 
 def _symbol(conn, file, name):
