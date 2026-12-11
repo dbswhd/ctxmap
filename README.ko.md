@@ -1,0 +1,424 @@
+# ctxmap
+
+[English](README.md) | [한국어](README.ko.md)
+
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-1f2933)](https://www.python.org/downloads/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-b5581a)](LICENSE)
+[![MCP compatible](https://img.shields.io/badge/MCP-stdio%20%7C%20JSON--RPC-1f2933)](https://modelcontextprotocol.io)
+[![PyPI: ctxmap-mcp](https://img.shields.io/badge/PyPI-ctxmap--mcp-3775A9)](https://pypi.org/project/ctxmap-mcp/)
+
+코드베이스를 **토큰 예산 안에 들어가는 컨텍스트 한 장**으로 바꿔 주는 CLI/MCP 도구다.
+에이전트에게 저장소를 통째로 읽히는 대신, 지금 질문에 필요한 심볼과 그 주변만 잘라서 준다.
+코드 그래프를 이름으로만 나열하는 도구가 아니라, 바로 읽고 쓸 수 있는 소스 조각을 예산에 맞춰 고른다.
+
+![ctxmap ui: 이 저장소의 호출 그래프, 허브 심볼에 이름표](docs/preview-graph.png)
+
+## 무엇을 줄이는가
+
+에이전트가 "`focus_payload`는 어디서 만들어지고 누가 부르나"를 확인하는 보통의 경로는 이렇다.
+
+1. `rg -n focus_payload` → 17줄, 9개 파일.
+2. 정의가 있는 파일을 읽고, 부르는 파일 세 개를 더 읽는다.
+3. 호출자 중 하나의 이웃이 궁금해서 네 번째 파일을 읽는다.
+4. 그때쯤 컨텍스트의 대부분이 import문과 docstring, 질문과 무관한 코드로 나가 있다.
+
+`ctxmap focus focus_payload`는 이걸 한 번에 답한다. 함수 본문, 호출자는 파일 전체가 아니라 호출 줄, 테스트는 테스트 본문, 그리고 downstream이 이름 기반이라 빠진 곳이 있을 수 있다는 단서까지. 같은 저장소, 같은 질문에 **`rg` + 파일 읽기 5회 / 17,136토큰** 대 **`ctxmap` 1회 / 1,896토큰**이다(아래 실측).
+
+## 하는 일
+
+1. **증분 SQLite 인덱스** (`.ctxmap/index.db`) — `git ls-files --cached --others --exclude-standard` + `mtime_ns/size` 비교로 바뀐 파일만 다시 파싱한다. `.gitignore`는 그대로 존중하면서 아직 `git add`하지 않은 새 파일도 바로 인덱싱한다.
+2. **`map`** — 엔트리포인트·허브 심볼·모듈 구성·최근 커밋을 1,200토큰 안에. `git status`로 지금 수정 중인 파일(`## Working tree`)이 있으면 맨 앞에 붙고, 그 파일에 정의된 허브는 랭킹 가중치를 받는다.
+3. **`focus`** — 심볼 하나(또는 파일 하나)에 대해 **실제 소스 본문 + 호출자/피호출자의 실제 코드 스니펫 + 매핑된 테스트 + git 이력**을 1,800토큰 안에.
+4. **`find`** — 문자열 검색 결과를 **심볼 단위로 묶어** 소스·호출자·테스트·다운스트림까지 1,800토큰 안에.
+5. **`serve`** — 같은 세 가지를 MCP 도구(`ctxmap_map`·`ctxmap_focus`·`ctxmap_find`)로 stdio에 노출한다. SDK 의존성은 없다.
+6. **`ui`** — 같은 색인을 브라우저에서 그래프로 보는 읽기 전용 뷰어. `mode=ro`로만 읽고 아무것도 쓰지 않는다.
+7. **사용 기록** — `map`/`focus`/`find`가 실행될 때마다 `.ctxmap/usage.jsonl`에 출력 토큰·소요 시간을 남기고, `stats`가 명령별 횟수와 평균을 함께 보여 준다(인덱스를 재구축해도 기록은 남는다).
+
+파서는 tree-sitter로 Python/JS/TS를 읽고, 검색은 ripgrep이 있으면 쓰고 없으면 `git grep`, 그다음 순수 파이썬으로 내려간다.
+`tiktoken`이 있으면 cl100k_base로 토큰을 세고, 없거나 오프라인이면 휴리스틱 계수로 폴백한다.
+
+## 설치
+
+```bash
+pip install ctxmap-mcp          # 배포 이름. 실행 명령은 `ctxmap`
+```
+
+설치 없이 바로:
+
+```bash
+uvx --from ctxmap-mcp ctxmap serve --root /path/to/repo
+```
+
+소스에서:
+
+```bash
+git clone https://github.com/dbswhd/ctxmap
+cd ctxmap
+python3 -m venv .venv                  # 또는 uv venv .venv
+.venv/bin/python -m pip install -e ".[tokens,dev]"
+```
+
+`tokens`는 tiktoken, `dev`는 pytest다. ripgrep 바이너리까지 venv 안에 넣고 싶으면 `-e ".[tokens,dev,rg]"`로 설치하면 `.venv/bin/rg`가 생긴다. 시스템에 `rg`가 이미 있으면 굳이 필요 없다. `docs`는 미리보기 이미지를 다시 그릴 때 쓰는 Pillow·numpy다. 요구 사항은 Python 3.11 이상이다.
+
+## 빠른 시작
+
+```bash
+ctxmap map   --root ~/src/my-project                       # 지도, 1,200 토큰
+ctxmap focus handle_payload --root ~/src/my-project        # 심볼 하나, 1,800 토큰
+ctxmap focus tiny_service/app.py --root ~/src/my-project   # 파일: 아웃라인 + 핵심 본문
+ctxmap find  "(TODO|FIXME)" --root ~/src/my-project        # 검색, 심볼 단위로 묶어서
+ctxmap serve --root ~/src/my-project                       # MCP 서버 (stdio)
+ctxmap ui    --root ~/src/my-project                       # :8765 에서 그래프 뷰어
+```
+
+`map`/`focus`/`find`는 **쿼리 직전에 자동으로 증분 갱신**한다. 별도 `index` 호출은 필요 없다. 토큰을 쓰지 않고 색인만 만들고 싶으면 `ctxmap index`, 처음부터 다시 만들려면 `--full`이다.
+
+| 옵션 | 의미 |
+| --- | --- |
+| `--root` | 저장소 루트 (기본 `.`) |
+| `--budget` | 토큰 예산 (map 1200 / focus·find 1800 기본) |
+| `--max-callers` / `--max-callees` | 스니펫으로 보여 줄 이웃 개수 (기본 6) |
+| `--max-symbols` | `find`이 확장할 심볼 수 (기본 3) |
+| `--backend` | `find` 검색 백엔드 `auto`/`rg`/`git`/`python` (기본 auto) |
+| `-i` | `find` 대소문자 무시 (기본은 스마트 케이스) |
+| `--full` | 인덱스 전체 재구축 |
+| `--json` | 구조화 출력 (텍스트·토큰·trimmed 목록·인덱스 수치) |
+
+환경변수 `CTXMAP_TOKENIZER=chars`를 주면 tiktoken(약 0.3초 임포트)을 건너뛰고 휴리스틱 계수(단어+구두점 ×1.05)를 쓴다. 코드 기준 평균 오차 약 7%다.
+`CTXMAP_NO_LOG=1`이면 사용 기록(`.ctxmap/usage.jsonl`)을 남기지 않는다(벤치마크용).
+
+## 구조
+
+```mermaid
+flowchart LR
+    LS["git ls-files<br/>tracked + untracked<br/>.gitignore honoured"] --> TS["tree-sitter<br/>Python · JS · TS"]
+    LS -->|"mtime_ns + size"| INC["incremental check"]
+    INC --> TS
+    TS --> DB[(".ctxmap/index.db<br/>files · symbols · edges")]
+    DB --> MAP["map<br/>1,200 tok"]
+    DB --> FO["focus<br/>1,800 tok"]
+    DB --> FI["find<br/>1,800 tok"]
+    DB --> SV["serve<br/>MCP · stdio"]
+    DB --> UI["ui<br/>read-only"]
+    RG["ripgrep → git grep → python"] --> FI
+    FI -. "이 줄을 가진 심볼은 누구인가" .-> DB
+    MAP --> OUT["에이전트에게 가는<br/>컨텍스트 한 장"]
+    FO --> OUT
+    FI --> OUT
+```
+
+```sql
+files(path, mtime_ns, size, lang)
+symbols(id, file, name, qualname, kind, start_line, end_line, sig)   -- kind: module|function|class|method
+edges(src_id, dst_name, kind, line)                                   -- kind: calls|imports|inherits|tests
+meta(key, value)                                                      -- 엔트리포인트 플래그, 카운트 캐시
+```
+
+* 파일마다 `module` 심볼을 하나 두고, 모듈 수준 호출/임포트의 `src_id`로 쓴다.
+* 엣지는 목적지를 이름으로 든다. 파서가 볼 수 있는 것이 이름뿐이라서다. `focus`와 `ui`가 그 이름을 같은 파일 → 같은 언어 계열 순으로 해석하고, 후보가 여럿이면 그렇다고 알린다.
+* 인덱스는 `journal_mode=OFF`인 캐시다. 깨지면 다음 실행이 통째로 다시 만든다.
+
+## 출력 예시
+
+작은 데모 서비스에서 뽑은 `ctxmap map`(`samples/01-map.txt`):
+
+```
+# ctxmap map · tiny-service · 14 files · 26 symbols · 70 edges
+root /tmp/ctxmap-demo/tiny-service · HEAD f4394ec feat: report formatting
+
+## Entry points
+  tiny_service/cli.py:6                          def main(argv=None)
+
+## Hubs (most called, name-level)
+  get                        tiny_service/store.py:12  ← 2 files · 2 calls
+
+## Modules
+  tiny_service             9 files   17 symbols     39 edges
+  tests                    5 files    9 symbols     31 edges
+
+[index] incremental check 24.4ms · changed 14 · parse 19.3ms
+
+[tokens ~188 / 1,200 · tiktoken:cl100k_base]
+```
+
+같은 서비스에서 `ctxmap focus handle`(`samples/02-focus.txt`, 중간 생략):
+
+````
+# ctxmap focus · handle (function) · tiny_service/service.py:9-13 · 5 lines
+
+## Source
+```python
+    9| def handle(payload, store=None):
+   10|     store = store or Store()
+   11|     for key, value in decode_query(payload).items():
+   12|         store.upsert(key, value)
+   13|     return {key: store.get(key) for key in FIELDS}
+```
+
+## Callers (1)
+### report  tiny_service/reports.py:8 (call site)
+```
+    8|     return format_report(handle(payload))
+```
+
+## Tests (3 · 1-hop 2 · 3-hop 1)
+### test_handle_stores_every_pair  tests/test_service.py:4-5
+```python
+    4| def test_handle_stores_every_pair():
+    5|     assert handle("name=a&count=2") == {"name": "a", "count": "2"}
+```
+
+[tokens ~850 / 1,800 · tiktoken:cl100k_base]
+````
+
+읽을 곳이 셋이다. 호출자는 파일이 아니라 **호출 줄**로 온다. 테스트는 대상 심볼을 직접 부르는 것(`1-hop`)과 그 심볼을 부르는 함수를 거치는 것(`3-hop`)으로 나뉜다. 마지막 줄은 항상 예산 대비 토큰을 적고, 잘렸으면 어느 섹션이 빠졌는지 말한다 — 조용히 자르지 않는다.
+
+### 증분 갱신
+
+1. `git ls-files --cached --others --exclude-standard`(추적 + 미추적, `.gitignore` 적용) → 코드 확장자만 필터.
+2. 각 파일 `stat().st_mtime_ns/size`를 `files` 테이블과 비교.
+3. 바뀐 파일만 재파싱·재삽입, 사라진 파일은 `symbols`/`edges`/`files` 행 삭제.
+4. 테스트 엣지는 변경이 있을 때만 전역 재계산.
+
+새로 만든 파일을 저장하기만 하면(=`git add` 전) 다음 `map`/`focus`/`find`에서 바로 보인다.
+`.gitignore`·`.git/info/exclude`가 제외한 경로는 인덱스에 들어오지 않는다.
+
+## 실측 (2026-12-11)
+
+`ctxmap` 저장소 자기 자신을 인덱싱한 값이다(29개 파일, 330개 심볼, 2,812개 엣지). 재현: `.venv/bin/python bench.py . --target focus_payload --target update --target fit`
+
+| | 값 |
+| --- | --- |
+| 인덱스 크기 | 396 KiB |
+| 최초 전체 인덱싱 | 0.9초 wall (엔진 0.46초, 파싱 0.25초) |
+| 변경 없을 때 증분 체크 | **27 ms** (엔진) |
+| `focus focus_payload` | 1,829 tok vs 19,719 tok (관련 파일 7개, 90.7%↓) |
+| `focus update` | 1,637 tok vs 37,336 tok (파일 15개, 95.6%↓) |
+| `focus fit` | 1,487 tok vs 26,543 tok (파일 12개, 94.4%↓) |
+| `map` | 저장소 전체 578 tok |
+
+"관련 파일 전체"는 focus가 실제로 보여 주는 파일(정의 파일 + 호출자 파일 + 테스트 파일)을 통째로 읽은 양이다. 증분 체크는 실행마다 20~26 ms 범위에서 흔들린다(파일 stat + git ls-files).
+
+같은 저장소, 같은 질문을 셸 경로와 ctxmap으로 나란히 재면:
+
+| 질문 | `rg` + 파일 읽기 | `ctxmap` |
+| --- | --- | --- |
+| `focus_payload`는 어디서 만들어지고 누가 부르나 | 5회 호출, 17,136 tok | 1회, 1,896 tok |
+| 토큰 예산은 어디서 읽나 | 5회 호출, 23,035 tok | 1회, 1,945 tok |
+
+셸 쪽은 `rg` 한 번에 정의 파일과 가장 가까운 호출자 세 개를 통째로 읽은 값이다(검색이 가리킨 파일보다는 적다). ctxmap 쪽은 기본 예산으로 한 번 실행한 값이다. **벽시계 시간은 이 도구의 자랑이 아니다** — 셸 경로가 약 80 ms, ctxmap이 430 ms다. CLI 프로세스를 새로 띄울 때마다 tiktoken 임포트(약 0.3초)를 다시 내기 때문이고, MCP 서버처럼 오래 떠 있는 프로세스에서는 한 번만 낸다. 차이는 왕복 네 번과 대략 열 배의 토큰이다.
+
+`find`는 같은 저장소에서 `ctxmap find budget --root .` → 히트 117개가 17개 파일에 걸쳐 심볼 단위로 묶여 1,945토큰에 나왔다. 117줄을 그대로 보는 대신 호출자·테스트·다운스트림이 함께 온다.
+
+`samples/`의 출력 예시는 `python samples/make_samples.py`가 임시 디렉터리에 만드는 작은 데모 프로젝트(`tiny-service`)에서 뽑는다. 저장소 이름과 파일 경로는 모두 이 데모의 것이다.
+
+## MCP
+
+```json
+{
+  "mcpServers": {
+    "ctxmap": {
+      "command": "uvx",
+      "args": ["--from", "ctxmap-mcp", "ctxmap", "serve", "--root", "/path/to/repo"]
+    }
+  }
+}
+```
+
+`initialize` / `tools/list` / `tools/call`만 구현한 경량 stdio 서버다. 노출 도구는 `ctxmap_map`(root, budget), `ctxmap_focus`(target, root, budget), `ctxmap_find`(pattern, root, budget). Claude Desktop·Cursor 등의 stdio 설정에 위 블록을 넣으면 된다. 프로토콜 버전은 `2024-11-05`다.
+
+`initialize` 응답에는 `instructions`가 함께 실린다(한 문단, 약 140토큰). 에이전트가 도구를 고르기 전에 읽는 자리라, "grep·sed 대신 ctxmap부터", 어떤 확장자를 인덱싱하는지, 나머지 언어는 직접 읽으라는 것까지 여기에 적어 둔다.
+
+### 에이전트에 심어 두기
+
+MCP를 붙이지 않고 CLI만 쓰는 에이전트라면 `CLAUDE.md`·`AGENTS.md`·`GEMINI.md` 같은 지침 파일에 아래 두 줄을 그대로 넣으면 된다. `.py`/`.js`/`.ts`/`.tsx`가 섞인 저장소에도 같이 통한다.
+
+```md
+`.py`/`.js`/`.ts`/`.tsx`가 섞인 저장소에서 구조를 파악하거나 일부만 읽어야 할 때는 `grep -A`·`sed -n`보다 `ctxmap map` → `ctxmap focus <심볼|파일>` → `ctxmap find <정규식>` 순서를 먼저 쓴다.
+MCP 서버를 붙였다면 같은 일을 `ctxmap_map`·`ctxmap_focus`·`ctxmap_find` 도구로 하고, 호출자·테스트·다운스트림이 함께 오니 파일 전체를 읽지 않는다.
+```
+
+## `ui` — 색인을 브라우저에서
+
+```bash
+ctxmap ui --root .                         # http://127.0.0.1:8765/ 를 열고 Ctrl-C까지 돈다
+ctxmap ui --root . --port 9000 --no-open   # 포트만 바꾸고 브라우저는 직접 연다
+ctxmap ui --root . --host 0.0.0.0          # 같은 네트워크의 다른 기기에서 본다
+```
+
+![심볼 하나에 스포트라이트: 호출자·피호출자·테스트만 남고 나머지는 흐려진다](docs/preview-spotlight.png)
+
+색인을 **읽기 전용**으로만 연다. `.ctxmap/index.db`는 `mode=ro`라 뷰어를 띄워 둬도 색인 파일이 생기거나 바뀌지 않고, 수정 중인 파일을 확인할 때 부르는 `git status`도 `--no-optional-locks`로 돌려 git 인덱스를 건드리지 않는다. 읽다 실패하면 화면에 빈 상태만 남는다.
+
+* `--root`의 레포에 더해, 같은 부모 디렉터리에서 `.ctxmap/index.db`를 가진 형제 프로젝트가 레포 목록에 오른다. 색인이 없는 루트도 "색인 없음"으로 올라오고, 고르면 `ctxmap map`을 한 번 돌리라는 안내가 뜬다.
+* 그래프는 허브 심볼과 `git status`가 짚은 작업 중 파일을 씨앗으로 최대 180개 노드를 고르고, 노드를 클릭하면 그 심볼의 호출자·피호출자·테스트만 남기고 나머지를 흐린다. 선택한 노드의 선에는 화살표가 붙어 호출이 어느 쪽으로 가는지 보인다. 엣지 종류 필터, 노드 끌어 옮기기, 휠 줌, 더블클릭으로 화면 맞춤.
+* 이름표는 노드를 다 그린 뒤 두 번째 패스로 올린다(나중 노드가 앞 이름표를 덮지 않는다). 자리가 겹치면 허브가 남고, 마우스를 올린 노드는 `file:line`까지 함께 보여 준다.
+* 검색창에 치면 일치하지 않는 노드가 선택했을 때처럼 흐려지고 오른쪽에 일치 개수가 붙는다. `Enter`/`Shift+Enter`로 연결이 많은 순서로 일치 항목을 넘겨 본다.
+* 인스펙터는 레포 경로를 줄바꿈하고, 파일 열은 말줄임표로 자른 뒤 전체 경로를 `title`에 남긴다.
+* 엣지는 이름만 들고 있으므로, 같은 파일에서 못 찾으면 **같은 언어 계열**(`.py/.pyi`끼리, `.js/.jsx/.ts/.tsx`끼리) 안에서만 이름을 잇는다 — Python `dict.get()`이 JS의 `get`에 이어지지 않는다. 호출 줄마다 엣지가 하나씩 생기므로 인스펙터 목록은 `(이름, 파일)` 기준으로 접은 뒤 개수를 센다.
+* 아래 띠에는 `.ctxmap/usage.jsonl` 누적 사용량(실행 횟수·평균 출력 토큰·평균 응답 시간)이 붙는다.
+
+HTTP로는 세 개만 연다.
+
+| 경로 | 응답 |
+| --- | --- |
+| `GET /` | 화면 한 장(HTML). 데이터는 아래 두 API에서 받는다 |
+| `GET /api/repos` | 레포 목록(이름·경로·색인 유무·파일/심볼/엣지 수) |
+| `GET /api/graph?repo=<이름>[&max_nodes=N]` | 노드·선·파일 목록·통계·사용량 |
+
+색인이 없거나(`reason: "missing"`) 이름이 틀리면(`reason: "unknown"`) 200과 함께 `available: false`와 빈 그래프를 준다. `ui`는 `cli`가 `ui` 서브커맨드를 실행할 때만 임포트되므로 `map`·`focus`·`find`·`serve`는 이 모듈을 아예 로드하지 않는다.
+
+## 사용 기록 — `.ctxmap/usage.jsonl`과 `stats`
+
+`map`·`focus`·`find`는 실행될 때마다 `.ctxmap/usage.jsonl`에 한 줄을 덧붙인다. CLI든 MCP든 같은 자리에 쌓이고 `source`로 구분한다.
+
+```json
+{"ts": "2026-12-11T20:33:00+09:00", "cmd": "find", "target": "handle", "tokens": 979, "ms": 180, "source": "cli"}
+```
+
+인덱스(`index.db`)는 캐시라서 깨지면 통째로 재구축되지만, 기록은 별도 append-only 파일이라 인덱스를 지워도 살아남는다. 쓰기가 실패해도(읽기 전용 체크아웃·디스크 가득) 쿼리는 그대로 돌아가고, 깨진 줄은 읽을 때 건너뛴다.
+`CTXMAP_NO_LOG=1`이면 아예 남기지 않는다. 추적 대상도 아니다(`.ctxmap/`은 `.gitignore`·인덱서 양쪽에서 제외).
+
+`ctxmap stats`는 인덱스 수치 아래에 누적 사용량을 함께 보여 준다. 기록이 없으면 0회라고 알린다.
+
+```
+usage       8 calls · avg 446 tok · avg 306 ms (cli 8)
+  map        4 runs · avg    188 tok · avg   444 ms
+  focus      2 runs · avg    691 tok · avg   152 ms
+  find       2 runs · avg    716 tok · avg   181 ms
+```
+
+## `map`의 세부
+
+### 작업 중인 파일 먼저
+
+`git status --porcelain -uall`이 보고한 수정·추가·삭제·미추적 파일을 코드 파일만 골라 맨 앞 섹션으로 싣는다.
+`git diff HEAD --numstat`의 증감 줄수까지 붙으므로, "지금 무엇을 하고 있었는지"가 지도의 첫 줄이다.
+그 파일들에 정의된 심볼은 허브 랭킹에서 가중치(+2 파일)를 받아 `· editing` 표시와 함께 위로 올라온다.
+
+```
+## Working tree (3 code files changed · +3 −3 · 1 untracked · git status)
+  M  tiny_service/store.py                    +2 −2        4 symbols
+  M  tiny_service/pairs.py                    +1 −1        4 symbols
+  ?? tests/test_decode.py                     untracked    1 symbol
+```
+
+예산이 빠듯해도 이 섹션은 첫 번째라 살아남는다(`map`은 `must_keep=0`이므로 뒤에서부터 잘린다).
+
+### `tests` 엣지와 1-hop/2-hop 연결
+
+테스트 파일(`test_*.py`, `*_test.py`, `tests/**`, `*.test.js`, `*.spec.ts` 등)에 정의된 심볼이 대상 심볼을 호출/임포트하면 `tests` 엣지로 연결한다. `focus`/`find`는 이를 `## Tests` 섹션에 실제 테스트 본문으로 보여 주며, **대상 심볼을 직접 부르는 테스트(1-hop)를 먼저** 놓고, 그 심볼을 부르는 함수를 부르는 테스트(2-hop, 한 단계 더 3-hop)를 뒤에 붙인다.
+메서드는 자기 클래스를 만드는 호출자를 1-hop으로 빌려 온다 — `parse()`가 `Tree(...)`를 만드는 것이 곧 `Tree.handle_starttag`를 돌리는 일이기 때문이다.
+
+```
+## Tests (3 · 1-hop 2 · 3-hop 1)
+### test_handle_stores_every_pair  tests/test_service.py:4-5
+### test_handle_fills_missing_fields  tests/test_service.py:8-9
+### test_run_reads_a_payload_file  tests/test_app.py:4-7  [via run]
+```
+
+짧은 예산에서는 가까운 테스트부터 남고, `[...]`의 `via`가 어느 호출자를 거쳤는지 말해 준다.
+
+## `find` — 텍스트 검색을 심볼 단위 컨텍스트로
+
+`rg`(ripgrep)가 PATH에 있으면 `rg --json`으로, 없으면 `git grep -n`으로, 그것도 안 되면 추적 파일을 직접 정규식으로 훑는다. 세 백엔드는 같은 `(파일, 줄)` 집합을 내도록 맞췄고 `--backend`로 고정할 수 있다.
+문자열 인덱스 테이블은 만들지 않는다 — 검색은 항상 새로 하고, 인덱스는 **"이 줄을 소유한 심볼이 누구인지"**만 답한다.
+
+| 백엔드 | 조건 | 특징 |
+| --- | --- | --- |
+| `rg` | PATH에 `rg` | `.gitignore` 존중, 바이너리 자동 제외, 가장 빠름 |
+| `git-grep` | git 저장소 | 추적 파일만, `-I`로 바이너리 제외 |
+| `python` | 그 외 | 추적 파일을 직접 스캔(4MB 초과·바이너리 제외) |
+
+스마트 케이스: 패턴에 대문자가 없으면 대소문자 무시, 있으면 구분(`-i`로 강제 무시).
+
+**심볼로 묶고 랭킹한다.** 매칭 줄을 포함하는 가장 안쪽 심볼(`start_line <= line <= end_line`)로 묶고,
+① 프로덕션 먼저(테스트 파일은 뒤) ② **심볼 이름에 검색어가 들어 있으면 앞으로** ③ 히트 수 ④ 프로덕션 호출자 수 ⑤ 짧은 심볼 순으로 정렬한다.
+②가 `section=` 검색에서 SQL 컬럼 대입을 가진 함수보다 URL을 만드는 함수를 먼저 오게 하는 장치다.
+
+상위 `--max-symbols`(기본 3)개 심볼마다 예산 우선순위대로 싣는다.
+
+```
+소스(히트 주변 ±8줄, 30줄 이하 심볼은 전문)  >  호출자 콜사이트  >  테스트(1-hop → 2-hop)
+>  2-hop 다운스트림  >  패턴을 품은 테스트 목록  >  다음 심볼
+```
+
+`## Downstream`은 상위 심볼이 부르는 함수를 2홉까지 정의만 훑고, 중간에 클래스가 나오면 그 메서드 목록(줄 번호)까지 보여 준다. 문자열을 **만드는** 코드에서 그 문자열을 실제로 **해석하는** 핸들러까지 한 화면에 이어진다.
+**예산 여유가 있으면** 첫 1~2개 downstream 함수의 본문 앞 12줄까지 함께 싣고, 예산이 모자라면 본문을 포기하고 정의 줄 번호만 남긴다(섹션 자체를 날리지 않는다).
+
+`## Tests holding the pattern`은 검색어를 이미 담고 있는 테스트를 따로 모아 준다. 회귀 테스트는 대개 깨지는 문자열을 그대로 갖고 있어서, 고칠 곳과 그 테스트가 한 번에 보인다.
+
+### 범용 유틸은 본문을 싣지 않는다
+
+본문은 **그 질문의 흐름에 속한 함수에만** 붙는다. `read_text`·`resolve`·`retry_io`처럼 여러 곳에서 두루 쓰이는 유틸은 정의 줄만 남기고 본문을 건너뛴다(줄 끝에 `· util module, body skipped`). 판별은 두 신호다.
+
+1. **모듈 이름이 역할이면 유틸** — `utils.py`, `fsutil.py`, `config.py`, `helpers.py`, `types.py` … 이름을 역할로 붙인 모듈은 어디서나 불리라고 있는 것이고, `retry_io`(호출자 2명)처럼 허브 통계로는 잡히지 않는 저수준 헬퍼가 여기 들어간다.
+2. **고빈도 허브 + 흔한 이름** — 프로덕션 호출 파일이 5개 이상이거나 호출자가 8명 이상이면서, 그 이름이 다른 타입의 동명 메서드로도 불리면(`read_text`는 `Path.read_text`, `resolve`는 `Path.resolve`, `get`은 `dict.get`이 호출자의 절반 이상) 이 정의가 흐름의 핵심일 리 없다.
+
+반대로 `parse`처럼 도메인 모듈의 실제 흐름인 심볼은 호출자가 많아도 본문이 남는다 — 그 이름으로 불리는 곳이 정말 그 함수를 import한 코드이기 때문이다. 본문 자리는 걸린 만큼 다음 후보로 넘어가므로, 첫 후보가 유틸이고 둘째가 도메인 함수면 둘째가 본문을 받는다.
+
+## 토큰 예산 규칙
+
+섹션을 **우선순위 순서**로 채우고, 예산을 넘는 첫 섹션에서 자른 뒤 그 아래는 모두 버린다(깔끔한 절단).
+
+```
+source(대상 본문)  >  callers/callees(깊이 1, 실제 스니펫)  >  tests  >  history  >  depth-2(이름만)
+```
+
+* 첫 섹션(`source`)은 버리지 않고 예산에 맞게 잘라 낸다(파일 포커스는 `symbols` 아웃라인까지 must-keep).
+* 출력 끝에 `[tokens ~N / budget · tokenizer]`와 `trimmed: …`를 항상 표시해, 잘렸는지 숨기지 않는다.
+
+## 노이즈 제어 (이름 기반 그래프의 한계를 줄이는 장치)
+
+* `db.execute(...)`, `conn.fetchone()` 같은 **커서 호출은 call 엣지로 만들지 않는다**(수신자 이름+메서드 조합).
+* 호출자 목록은 **대상 모듈을 import한 파일**만 보여 준다. 나머지는 `(+N name-only matches hidden)`으로만 알린다.
+* 허브 랭킹은 테스트 호출자를 빼고, **정의와 같은 언어의 호출자**만 세며, 짧고 흔한 이름(`get`, `all`, `set`)이 여러 파일에 중복 정의돼 있으면 뒤로 미룬다.
+
+## 한계 (의도적으로 남긴 것)
+
+* **이름 기반 해석**: `self.x()` / `obj.x()`의 수신자 타입을 모른다. 같은 이름이 여러 곳에 있으면 `[also matched]`로 후보를 알리고, import 관계·언어·정의 위치로 최선을 고른다.
+* **Python/JS/TS만**: 그 외 언어는 인덱스에서 제외된다(파일 목록에도 안 들어감).
+* **미추적 파일 포함**: 새 파일은 인덱싱되지만 `find --backend git`(`git grep`)만은 추적 파일 안에서만 찾는다. `rg`/`python` 백엔드는 미추적 파일도 검색한다.
+* **인덱스는 캐시**: `journal_mode=OFF`, `synchronous=OFF`로 속도를 택했다. 깨지면 자동으로 전체 재구축한다.
+* 파일 포커스에서 호출자 섹션은 예산이 빠듯하면 잘린다(아웃라인+핵심 본문이 우선).
+* `find`는 정규식이다. `section=`처럼 메타문자가 없는 패턴은 그대로, `&`·`(` 같은 글자는 이스케이프한다.
+* `find`의 랭킹은 "심볼 이름에 검색어가 있는가"에 크게 기대므로, 어느 심볼 이름에도 없는 검색어는 히트 수와 호출자 수로만 줄을 세운다.
+* `find`의 `## Downstream`도 이름 기반 호출 그래프의 2홉이라, 동적 디스패치나 간접 호출은 놓친다.
+* **유틸 필터도 이름 기반**: `config.py`에 있는 진짜 도메인 함수나 `get`·`request`처럼 흔한 이름의 메서드는 downstream 본문에서 빠질 수 있다(정의 줄은 남고, 자리는 다음 후보가 받는다). 필요하면 `focus <심볼>` 한 번이면 된다.
+
+## 개발
+
+```bash
+.venv/bin/python -m pytest tests -q          # 96개
+.venv/bin/python bench.py .                  # 위 실측 수치
+python samples/make_samples.py               # samples/ 재생성
+python docs/make_preview.py --root .         # 미리보기 이미지 2장 재생성
+```
+
+`docs/make_preview.py`는 `ctxmap.ui.graph()`가 주는 데이터를 뷰어와 같은 힘 기반 배치·같은 색으로 그린다. 브라우저 없이 색인에서 바로 재현된다.
+
+```
+ctxmap/
+  ctxmap/__init__.py      버전
+  ctxmap/__main__.py      python -m ctxmap
+  ctxmap/cli.py           argparse: map/focus/find/index/stats/serve/ui
+  ctxmap/store.py         스키마·증분 갱신·tests 엣지·카운트 캐시
+  ctxmap/langs.py         tree-sitter 추출(Python/JS/TS): 심볼·calls·imports·inherits
+  ctxmap/query.py         map/focus 페이로드, 심볼 해석, 노이즈·유틸 필터, 1-hop~3-hop 테스트
+  ctxmap/find.py          rg/git/python 검색, 심볼 그룹핑·랭킹, find 페이로드
+  ctxmap/render.py        토큰 계수·예산 절단
+  ctxmap/gitx.py          git log·status 조회
+  ctxmap/usage.py         .ctxmap/usage.jsonl 사용 기록(append)·집계
+  ctxmap/mcp_server.py    stdio JSON-RPC MCP 서버 (map/focus/find) + `instructions`
+  ctxmap/ui.py            `ctxmap ui`: 읽기 전용 HTTP 뷰어(색인 펼치기·노드 고르기)
+  ctxmap/ui_static/       뷰어 정적 자산 ctxmap.js·ctxmap.css (패키지에 포함)
+  tests/                  pytest 96개 (증분·tests 엣지·예산·추출·MCP·find·백엔드·미추적·작업트리·downstream 본문·유틸 필터·사용 기록·UI)
+  bench.py                실측 스크립트
+  samples/                데모 프로젝트에서 뽑은 실제 출력 3개 + 재생성 스크립트
+  docs/                   미리보기 이미지 2장 + 재생성 스크립트
+  LICENSE                 MIT
+```
+
+## 라이선스
+
+MIT © 2026 Yunjong Jang. [LICENSE](LICENSE) 참고.
