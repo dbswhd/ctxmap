@@ -1,4 +1,4 @@
-"""ctxmap command line: index / map / focus / find / stats / serve (MCP over stdio) / ui."""
+"""ctxmap command line: index / map / focus / find / stats / usage / handoff / hook / serve (MCP over stdio) / ui."""
 from __future__ import annotations
 
 import argparse
@@ -9,7 +9,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import find, query, render, store, usage
+from . import find, handoff, query, render, store, usage
 
 
 def _open(root: str, full: bool = False):
@@ -156,6 +156,113 @@ def _usage_rows(root_path: Path) -> list[str]:
     return out
 
 
+def _session_span(group: dict) -> str:
+    if not group["first"] or not group["last"]:
+        return ""
+    return f" · {group['first'][11:16]}-{group['last'][11:16]}"
+
+
+def _session_rows(report: dict, current: str, detail: bool) -> list[str]:
+    """The `sessions` block: one line by default, one line per session with --sessions."""
+    if not report["count"]:
+        if current:
+            return [f"sessions    {current[:12]} · 0 calls in this session"]
+        return ["sessions    no session file - hooks are not writing one (.ctxmap/session)"]
+    if not detail and not current:
+        latest = report["list"][0]
+        agent = latest["agent"] or "cli"
+        return [
+            f"sessions    {report['count']} · {report['calls']} calls · {report['tokens']:,} tok"
+            f" · latest {agent} {latest['calls']} calls{_session_span(latest)}"
+        ]
+    out = [f"sessions    {report['count']} · {report['calls']} calls · {report['tokens']:,} tok"]
+    for group in report["list"]:
+        who = (group["id"] or "(none)")[:12]
+        out.append(
+            f"  {who:<12} {group['agent'] or 'cli':<12}{group['calls']:>4} calls"
+            f" · {group['tokens']:>7,} tok{_session_span(group)}"
+        )
+    return out
+
+
+def cmd_usage(args) -> int:
+    root_path = Path(args.root).resolve()
+    rows = usage.read(root_path)
+    current = usage.read_session(root_path).get("id", "")
+    if args.current and not current:
+        print("ctxmap usage: no session recorded in .ctxmap/session - hooks are not writing one", file=sys.stderr)
+    report = usage.sessions(rows, current if args.current else "")
+    if args.json:
+        print(json.dumps({"usage": usage.summary(rows), "sessions": report}, ensure_ascii=False, indent=2))
+        return 0
+    lines = _usage_rows(root_path)
+    lines.extend(_session_rows(report, current if args.current else "", args.sessions))
+    print("\n".join(lines))
+    return 0
+
+
+def cmd_handoff(args) -> int:
+    if args.auto:
+        res = handoff.write_auto(args.root, args.transcript, None, save=args.write)
+        if args.json:
+            print(json.dumps({k: v for k, v in res.items() if k != "text"}, ensure_ascii=False, indent=2))
+        elif args.write:
+            if res.get("written"):
+                print(f"wrote {res['note']} · baseline {res['baseline'] or 'none'} · goal {'from the transcript' if res['goal'] else 'empty (placeholder left)'}")
+            elif res.get("unchanged"):
+                print(f"{res['note']} unchanged - not rewritten")
+            else:
+                print(f"could not write {res['note']}: {res.get('error', 'unknown error')}", file=sys.stderr)
+                return 1
+        else:
+            print(res["text"], end="")
+        return 0
+    if args.brief:
+        print(handoff.brief(handoff.payload(args.root)), end="")
+        return 0
+    if args.set:
+        body = None
+        if args.stdin:
+            body = sys.stdin.read()
+            if not body.strip():
+                print("ctxmap handoff --stdin: no input", file=sys.stderr)
+                return 2
+            if not handoff.parse_note(body)["sections"]:
+                headings = ", ".join(handoff.HEADINGS.values())
+                print(f"ctxmap handoff --stdin: no recognised heading; expected one of: {headings}", file=sys.stderr)
+                return 2
+        res = handoff.write_note(args.root, body)
+        if not res.get("written"):
+            print(f"could not write {res['note']}: {res.get('error', 'unknown error')}", file=sys.stderr)
+            return 1
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return 0
+        bits = [f"wrote {res['note']}", f"baseline {res['baseline']}" if res["baseline"] else "no git - baseline not recorded"]
+        if res["filled"]:
+            bits.append(f"filled 건드린 파일 with {len(res['filled'])} path(s)")
+        if res["blank"]:
+            bits.append("blank: " + ", ".join(res["blank"]))
+        print(" · ".join(bits))
+        return 0
+    res = handoff.payload(args.root)
+    if args.check:
+        print(handoff.check_line(res))
+        return 1 if handoff.needs_attention(res) else 0
+    if args.json:
+        print(json.dumps({**res, "attention": handoff.needs_attention(res)}, ensure_ascii=False, indent=2))
+        return 0
+    print(handoff.render(res, args.full), end="")
+    return 0
+
+
+def cmd_hook(args) -> int:
+    try:
+        return handoff.hook(args.event, args.agent, args.rest, args.root)
+    except Exception:  # noqa: BLE001 - a hook must never fail
+        return 0
+
+
 def cmd_serve(args) -> int:
     from .mcp_server import serve
 
@@ -205,6 +312,38 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("stats", parents=[common], help="index counters")
     s.set_defaults(func=cmd_stats)
+
+    us = sub.add_parser("usage", help="tokens and milliseconds spent, grouped by agent session")
+    us.add_argument("--root", default=".", help="repository root (default: .)")
+    us.add_argument("--json", action="store_true", help="machine-readable output")
+    us.add_argument("--sessions", action="store_true", help="one line per session, not just the latest")
+    us.add_argument("--current", action="store_true", help="only the session in .ctxmap/session")
+    us.set_defaults(func=cmd_usage)
+
+    h = sub.add_parser("handoff", help="session handoff note (docs/HANDOFF.md): read, --set, --auto, --brief, --check")
+    h.add_argument("--root", default=".", help="repository root (default: .)")
+    h.add_argument("--json", action="store_true", help="machine-readable output")
+    h.add_argument("--full", action="store_true", help="print every changed file (default: 12 lines)")
+    h.add_argument("--check", action="store_true", help="verdict only; exit 1 when the note is stale")
+    h.add_argument("--set", action="store_true", help="write the note and record the baseline commit")
+    h.add_argument("--stdin", action="store_true", help="read the note body from stdin (with --set)")
+    h.add_argument("--auto", action="store_true", help="fill the mechanical sections from a transcript or payload")
+    h.add_argument("--transcript", default="", help="session log to read (jsonl); last 400 lines")
+    h.add_argument("--write", action="store_true", help="with --auto: save the note instead of printing it")
+    h.add_argument("--brief", action="store_true", help="two lines, ~35 tokens, for a SessionStart hook")
+    h.set_defaults(func=cmd_handoff)
+
+    hook = sub.add_parser("hook", help="hook entry point for Claude Code, Codex and Antigravity")
+    events = hook.add_subparsers(dest="event", required=True)
+    for name, help_text in (
+        ("session-start", "print the brief (JSON for Antigravity), record the session id"),
+        ("stop", "auto-write the handoff note for the session that just ended"),
+    ):
+        ev = events.add_parser(name, help=help_text)
+        ev.add_argument("--agent", default="claude", choices=["claude", "codex", "antigravity"])
+        ev.add_argument("--root", default="", help="repository root (default: the payload cwd)")
+        ev.add_argument("rest", nargs="*", help=argparse.SUPPRESS)
+        ev.set_defaults(func=cmd_hook)
 
     v = sub.add_parser("serve", parents=[common], help="MCP server over stdio")
     v.set_defaults(func=cmd_serve)

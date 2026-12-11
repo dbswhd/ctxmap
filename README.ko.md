@@ -32,7 +32,9 @@
 4. **`find`** — 문자열 검색 결과를 **심볼 단위로 묶어** 소스·호출자·테스트·다운스트림까지 1,800토큰 안에.
 5. **`serve`** — 같은 세 가지를 MCP 도구(`ctxmap_map`·`ctxmap_focus`·`ctxmap_find`)로 stdio에 노출한다. SDK 의존성은 없다.
 6. **`ui`** — 같은 색인을 브라우저에서 그래프로 보는 읽기 전용 뷰어. `mode=ro`로만 읽고 아무것도 쓰지 않는다.
-7. **사용 기록** — `map`/`focus`/`find`가 실행될 때마다 `.ctxmap/usage.jsonl`에 출력 토큰·소요 시간을 남기고, `stats`가 명령별 횟수와 평균을 함께 보여 준다(인덱스를 재구축해도 기록은 남는다).
+7. **사용 기록** — `map`/`focus`/`find`가 실행될 때마다 `.ctxmap/usage.jsonl`에 출력 토큰·소요 시간을 남기고, `stats`가 명령별 횟수와 평균을 함께 보여 준다(인덱스를 재구축해도 기록은 남는다). 후크가 남긴 `.ctxmap/session`이 있으면 어느 에이전트 대화의 호출인지도 함께 적히고, `ctxmap usage --sessions`가 세션별로 묶는다.
+8. **`handoff`** — 세션을 끊기 전에 `docs/HANDOFF.md`(목표·지금까지·다음 한 수·건드린 파일·정한 것·열린 것·금지)를 남기고, 다음 세션이 그 뒤로 무엇이 움직였는지(커밋·미커밋·새 파일·없어진 파일)와 **"다음 한 수"가 이미 되어 있는지**를 한 번에 본다.
+9. **`hook`** — Claude Code·Codex·Antigravity가 같은 노트를 읽고 쓰는 단일 진입점(`session-start`는 두 줄 브리프, `stop`은 자동 작성). 세션이 노트 없이 끝나거나 눈먼 채로 시작하지 않는다.
 
 파서는 tree-sitter로 Python/JS/TS를 읽고, 검색은 ripgrep이 있으면 쓰고 없으면 `git grep`, 그다음 순수 파이썬으로 내려간다.
 `tiktoken`이 있으면 cl100k_base로 토큰을 세고, 없거나 오프라인이면 휴리스틱 계수로 폴백한다.
@@ -69,6 +71,10 @@ ctxmap focus tiny_service/app.py --root ~/src/my-project   # 파일: 파일 전�
 ctxmap find  "(TODO|FIXME)" --root ~/src/my-project        # 검색, 심볼 단위로 묶어서
 ctxmap serve --root ~/src/my-project                       # MCP 서버 (stdio)
 ctxmap ui    --root ~/src/my-project                       # :8765 에서 그래프 뷰어
+ctxmap handoff --root ~/src/my-project                      # 지난 세션 노트 이후 무엇이 움직였는지
+ctxmap handoff --set --stdin --root ~/src/my-project        # 끊기 전에 직접 노트 쓰기
+ctxmap handoff --brief --root ~/src/my-project              # 두 줄, SessionStart 후크용
+ctxmap usage --sessions --root ~/src/my-project             # 세션별 토큰
 ```
 
 `map`/`focus`/`find`는 **쿼리 직전에 자동으로 증분 갱신**한다. 별도 `index` 호출은 필요 없다. 토큰을 쓰지 않고 색인만 만들고 싶으면 `ctxmap index`, 처음부터 다시 만들려면 `--full`이다.
@@ -294,6 +300,88 @@ usage       8 calls · avg 446 tok · avg 306 ms (cli 8)
   find       2 runs · avg    716 tok · avg   181 ms
 ```
 
+## 세션 인수인계 — `handoff`와 `hook`
+
+긴 세션이 돈을 먹는다. 한 Claude Code 워크플로 실측에서 150k 토큰을 넘긴 세션이 전체 요청의 35%인데 컨텍스트 토큰의 89%를 썼다. `ctxmap handoff`는 세션을 끊는 값을 싸게 만들고, 다음 세션을 정직하게 시작시킨다.
+
+노트는 인덱스의 한 행이 아니라 저장소 안의 `docs/HANDOFF.md`다. 자기가 설명하는 작업과 같이 커밋되니 리뷰에서 "그 세션이 뭐라고 했고 그 뒤에 무슨 일이 있었는지"가 그대로 보인다. 일곱 칸이고, 빈 칸은 지우지 않는다(다음 세션에게 남기는 질문이다).
+
+```
+# HANDOFF
+<!-- commit: 3f94dc7 · at: 2026-12-12T03:20+09:00 -->
+## 목표
+## 지금까지
+## 다음 한 수
+## 건드린 파일
+## 정한 것
+## 열린 것
+## 금지
+```
+
+`ctxmap handoff`는 기준선 이후의 움직임을 보여 주고, 마지막 줄을 항상 남긴다:
+
+```
+$ ctxmap handoff
+note docs/HANDOFF.md · baseline 482e5b6 (+0 commits) · written 36s ago
+[stale] 2 changed since 482e5b6
+  ?? ctxmap/handoff.py +59 -0  <- next step names it
+  M  ctxmap/query.py   +5 -2
+[gone] 1 listed in the note, missing now
+  D  ctxmap/old_render.py  (in note · not on disk) · did you mean ctxmap/render.py?
+[new] 1 not in the note
+  ?? ctxmap/handoff.py +59 -0  <- next step names it
+[check] next step "ctxmap/handoff.py에 --auto 골격 추가" -> already there: ctxmap/handoff.py (??); decide whether it is done
+```
+
+- **stale**은 기준선 커밋이 더 이상 설명하지 못하는 전부다: 그 뒤의 커밋, 스테이지·언스테이지 수정, 추적되지 않는 새 파일. `git diff <커밋>`는 untracked 파일을 못 보므로 `git status --porcelain`을 합친다.
+- **gone**/**new**는 노트의 `건드린 파일` 목록과 지금 트리를 비교한다. 없어진 경로에는 같은 디렉토리에서 이름이 가장 가까운 파일 하나를 후보로 붙인다(`difflib`, 0.6).
+- **check** 줄이 이 기능의 요점이다: 다음 한 수가 부르는 파일·심볼이 이미 바뀐 목록에 있으면, 지난 세션이 말없이 끝낸 것일 수 있다.
+- 노트 파일 자체와 `.ctxmap/`은 세 목록에서 모두 뺀다. 안 그러면 노트가 자기 자신을 작업 중인 파일로 계속 보고한다.
+- `--check`는 한 줄만 찍고 낡았으면 종료코드 1(pre-commit·CI), 저장소 밖에서는 0. `--json`은 같은 내용을 데이터로. 기본 출력은 12줄 상한, `--full`이면 전부.
+
+기준선 커밋은 `.ctxmap/index.db`의 `meta` 테이블과 노트 첫 주석 두 곳에 있다. 인덱스는 재구축되는 캐시이므로 오래 남는 사본은 노트다. `.ctxmap/`을 지워도 다음 실행이 파일에서 커밋을 다시 읽는다.
+
+### `--auto` — 끝나는 세션이 스스로 채운다
+
+```bash
+ctxmap handoff --auto --transcript ~/.claude/projects/-Users-me-proj/<session>.jsonl   # 출력만
+ctxmap handoff --auto --transcript <로그> --write                                      # 저장
+```
+
+세션 로그의 마지막 400줄을 뒤에서부터 읽고(로그는 수백 MB라 통째로 파싱하지 않는다), 파일이 증명할 수 있는 칸만 채운다. `목표`는 마지막 실제 user 메시지(도구 결과·`<system-reminder>` 제외, 200자), `지금까지`는 마지막 assistant 메시지, `건드린 파일`은 git에서. `다음 한 수`·`정한 것`·`금지`는 이 모드가 **건드리지 않는다**. 지난 세션이 쓴 금지를 아무 말 없는 후크가 지우면 사고가 난다. 아무도 쓰지 않은 칸에는 지어낸 문장 대신 `_(자동 — 이어받는 세션이 채움)_`이 들어간다. 깨진 줄, 빈 로그, 없는 파일은 "덜 채워짐"일 뿐 실패가 아니다.
+
+쓰기는 임시 파일 + `os.replace`로 하고, 내용이 같으면(섹션 해시) 다시 쓰지 않는다. Codex는 매 턴 notify를 부르므로, 턴마다 새 시각이 찍히면 턴마다 git diff가 생긴다.
+
+### `--brief` — SessionStart 후크가 넣는 것
+
+두 줄, 파일 이름 없이 약 35토큰(120을 넘으면 테스트 실패), 노트가 없으면 "없음" 안내 대신 아무것도 출력하지 않는다:
+
+```
+HANDOFF 482e5b6 2026-12-12T03:33 · 다음: ctxmap/handoff.py에 --auto 골격 추가 · 이미 있음 1
+변경 2 · 없어짐 1 · 새 파일 0  (자세히: ctxmap handoff)
+```
+
+이름은 한 명령 거리에 있다. 노트 전체를 주입하는 건 노이즈이고, 노트가 있다는 걸 아는 에이전트는 읽을 수 있다.
+
+### `hook` — 세 도구, 세 가지 형식
+
+```bash
+ctxmap hook session-start                        # Claude Code SessionStart (stdin JSON)
+ctxmap hook stop                                 # Claude Code Stop / PreCompact
+ctxmap hook stop --agent codex                   # Codex notify: 페이로드가 마지막 argv
+ctxmap hook stop --agent antigravity             # Antigravity Stop (stdin JSON)
+```
+
+| | 페이로드 | `session-start` 출력 | `stop` 출력 |
+| --- | --- | --- | --- |
+| Claude Code | stdin JSON (`session_id`, `cwd`, `transcript_path`) | 브리프 평문 | 없음 |
+| Codex | 마지막 argv JSON (`thread-id`, `cwd`, `input-messages`, `last-assistant-message`) | — (시작 이벤트 없음) | 없음 |
+| Antigravity | stdin JSON (`conversationId`, `cwd`, `transcriptPath`, `fullyIdle`) | `{"injectSteps":[{"systemMessage":{"systemMessage":"…"}}]}` | `{}` (`{"decision":"continue"}`는 절대 안 됨) |
+
+모든 후크는 종료코드 0이고 예외를 스스로 삼킨다. 실패하는 후크는 에이전트 세션을 망가뜨린다. 페이로드의 `cwd`는 저장소 루트까지 올려서 쓰므로, 에이전트가 어느 하위 디렉토리에서 놀았든 노트는 한 곳에 쌓인다. Antigravity의 `Stop`은 `fullyIdle`이 false면 건너뛴다(세션이 아직 안 끝났다).
+
+후크는 어느 대화의 호출인지도 `.ctxmap/session`(`{id, agent, started}`)에 남긴다. 이 파일이 있으면 `usage.record()`가 각 줄에 `session`·`agent`를 더하고, 없거나 깨졌으면 둘 다 생략해 옛 로그도 그대로 읽힌다. `ctxmap usage`는 최신 세션 한 줄을, `--sessions`는 세션마다 호출 수·토큰 합계·시간 범위를 보여 준다.
+
 ## `map`의 세부
 
 ### 작업 중인 파일 먼저
@@ -395,7 +483,7 @@ source(대상 본문)  >  callers/callees(깊이 1, 실제 스니펫)  >  tests 
 ## 개발
 
 ```bash
-.venv/bin/python -m pytest tests -q          # 110개
+.venv/bin/python -m pytest tests -q          # 168개
 .venv/bin/python bench.py .                  # 위 실측 수치
 python samples/make_samples.py               # samples/ 재생성
 python docs/make_preview.py --root .         # 미리보기 이미지 2장 재생성
@@ -414,11 +502,12 @@ ctxmap/
   ctxmap/find.py          rg/git/python 검색, 심볼 그룹핑·랭킹, find 페이로드
   ctxmap/render.py        토큰 계수·예산 절단
   ctxmap/gitx.py          git log·status 조회
-  ctxmap/usage.py         .ctxmap/usage.jsonl 사용 기록(append)·집계
+  ctxmap/usage.py         .ctxmap/usage.jsonl 사용 기록(append)·집계, .ctxmap/session
+  ctxmap/handoff.py       docs/HANDOFF.md: 쓰기·읽기·움직임·--auto·--brief·후크 진입점
   ctxmap/mcp_server.py    stdio JSON-RPC MCP 서버 (map/focus/find) + `instructions`
   ctxmap/ui.py            `ctxmap ui`: 읽기 전용 HTTP 뷰어(색인 펼치기·노드 고르기)
   ctxmap/ui_static/       뷰어 정적 자산 ctxmap.js·ctxmap.css (패키지에 포함)
-  tests/                  pytest 110개 (증분·tests 엣지·예산·추출·MCP·find·백엔드·미추적·작업트리·downstream 본문·유틸 필터·사용 기록·UI)
+  tests/                  pytest 168개 (증분·tests 엣지·예산·추출·MCP·find·백엔드·미추적·작업트리·downstream 본문·유틸 필터·사용 기록·UI)
   bench.py                실측 스크립트
   samples/                데모 프로젝트에서 뽑은 실제 출력 3개 + 재생성 스크립트
   docs/                   미리보기 이미지 2장 + 재생성 스크립트
