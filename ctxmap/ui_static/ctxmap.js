@@ -27,6 +27,9 @@
     "working tree": "작업 중 파일", "entry points": "진입점", hubs: "허브", modules: "모듈", "recent commits": "최근 커밋",
     symbols: "심볼 목록",
   };
+  const isTestFile = (f) => /(^|\/)(tests?|__tests__)\/|(^|\/)test_[^/]*$|_test\.\w+$|\.(test|spec)\.\w+$/.test(f);
+  // 노드 색 = 파일. 심볼이 많은 파일 8개만 제 색을 받고, 나머지 파일은 회색, 테스트 파일은 옅은 회색.
+  const toneOf = (n) => n.cat >= 0 ? color.cats[n.cat] : n.cat === -2 ? color.test : color.other;
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
   function readColors() {
@@ -35,7 +38,8 @@
     color = {
       paper: get("--bg"), ink: get("--text"), line: get("--rule"), mute: get("--sub"),
       accent: get("--blue"),
-      tones: [1, 2, 3, 4, 5].map((i) => get(`--tone-${i}`)),
+      cats: [1, 2, 3, 4, 5, 6, 7, 8].map((i) => get(`--cat-${i}`)),
+      other: get("--faint"), test: get("--tone-test"),
     };
   }
 
@@ -94,27 +98,31 @@
     hint.hidden = false;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
+    $("#key").hidden = true;
     $("#pack").innerHTML = notice ? `<p class="empty">${esc(notice)}</p>` : "";
   }
 
   /* ---------- 배치 ---------- */
 
   function buildSim(data) {
-    const files = data.files.map((f) => f.path);
-    const fileIndex = new Map(files.map((f, i) => [f, i]));
+    const counts = new Map();
+    for (const n of data.nodes) if (!isTestFile(n.file)) counts.set(n.file, (counts.get(n.file) || 0) + 1);
+    const top = [...counts].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([f]) => f);
+    const catOf = new Map(top.map((f, i) => [f, i]));
     const maxDegree = Math.max(1, ...data.nodes.map((n) => n.degree));
     const count = data.nodes.length;
     state.nodes = data.nodes.map((n, i) => {
       // 파일별로 부챗살을 나눠 놓고 시작하면 힘이 풀기 전에도 파일끼리 뭉쳐 보인다.
       const angle = (i / Math.max(1, count)) * Math.PI * 2 * 3;
       const radius = 40 + Math.sqrt(i + 1) * 26;
-      const fi = fileIndex.get(n.file) ?? 0;
       return {
         ...n, i, x: Math.cos(angle) * radius, y: Math.sin(angle) * radius, vx: 0, vy: 0,
         r: 3.2 + 11 * Math.sqrt(n.degree / maxDegree),
-        tone: color.tones[fi % color.tones.length], fileIndex: fi,
+        cat: catOf.get(n.file) ?? (isTestFile(n.file) ? -2 : -1),
       };
     });
+    state.nodes.forEach((n) => { n.tone = toneOf(n); });
+    renderKey(top, data.nodes.some((n) => isTestFile(n.file)));
     state.links = data.links
       .map((l) => ({ ...l, a: state.nodes[l.source], b: state.nodes[l.target] }))
       .filter((l) => l.a && l.b);
@@ -125,6 +133,16 @@
     state.selected = null;
     state.matches.clear();
     $("#q").value = "";
+  }
+
+  function renderKey(files, tests) {
+    state.keyFiles = files; state.keyTests = tests;
+    const dot = (c) => `<i style="background:${c}"></i>`;
+    $("#key").innerHTML = files.map((f, i) =>
+      `<li title="${esc(f)}">${dot(color.cats[i])}${esc(f.split("/").pop())}</li>`).join("")
+      + (files.length ? `<li>${dot(color.other)}그 밖의 파일</li>` : "")
+      + (tests ? `<li>${dot(color.test)}테스트</li>` : "");
+    $("#key").hidden = !files.length;
   }
 
   function tick() {
@@ -586,7 +604,8 @@
 
   window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
     readColors();
-    for (const n of state.nodes) n.tone = color.tones[n.fileIndex % color.tones.length];
+    for (const n of state.nodes) n.tone = toneOf(n);
+    renderKey(state.keyFiles || [], state.keyTests);
     draw();
   });
 

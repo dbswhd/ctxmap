@@ -474,7 +474,7 @@ def render_page() -> bytes:
 <input id="q" type="search" placeholder="심볼 이름 + Enter" aria-label="심볼 찾기" autocomplete="off" spellcheck="false">
 </header>
 <canvas id="graph" aria-label="심볼 그래프. 노드를 누르면 그 심볼의 focus 팩이 오른쪽에 나온다"></canvas>
-<p class="hint" id="hint">불러오는 중…</p>
+<ul id="key" aria-label="노드 색: 파일" hidden></ul><p class="hint" id="hint">불러오는 중…</p>
 </section>
 <aside class="pack" id="pack" aria-live="polite"></aside>
 </main>
