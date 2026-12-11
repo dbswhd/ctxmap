@@ -396,7 +396,7 @@ def pack(root, target: str = "") -> dict:
     # ui는 색인을 갱신하지 않으므로 증분 검사 줄 대신 그 사실을 적는다
     payload["footer"] = re.sub(r"\[index\][^\n]*", "[index] ui preview · read-only, not re-indexed", payload["footer"])
     fit = render.fit(payload, budget, must_keep=None if target else 0)
-    sections = [{"name": name, "tokens": render.count_tokens(text.strip("\n")) + 1,
+    sections = [{"name": name, "text": text.strip("\n"), "tokens": render.count_tokens(text.strip("\n")) + 1,
                  "kept": name not in fit["trimmed"], "truncated": f"{name}(truncated)" in fit["trimmed"]}
                 for name, text in payload["sections"] if text.strip("\n")]
     return {"available": True, "cmd": "focus" if target else "map", "target": target,
@@ -471,9 +471,10 @@ def render_page() -> bytes:
 <header class="top">
 <b class="mark">ctxmap</b>
 <select id="repo" aria-label="레포"></select>
-<input id="q" type="search" placeholder="심볼 찾기" aria-label="심볼 찾기" autocomplete="off" spellcheck="false">
+<input id="q" type="search" placeholder="심볼 이름 + Enter" aria-label="심볼 찾기" autocomplete="off" spellcheck="false">
+<button id="back" type="button" hidden>← 파일 지도</button>
 </header>
-<canvas id="graph" aria-label="심볼 그래프. 노드를 누르면 그 심볼의 focus 팩이 오른쪽에 나온다"></canvas>
+<svg id="graph" role="group" aria-label="파일 지도. 파일이나 심볼을 누르면 그 focus 팩이 오른쪽에 나온다"></svg>
 <p class="hint" id="hint">불러오는 중…</p>
 </section>
 <aside class="pack" id="pack" aria-live="polite"></aside>
