@@ -227,7 +227,7 @@ root /tmp/ctxmap-demo/tiny-service · HEAD ebf8121 feat: report formatting
 
 `initialize` / `tools/list` / `tools/call`만 구현한 경량 stdio 서버다. 노출 도구는 `ctxmap_map`(root, budget), `ctxmap_focus`(target, root, budget), `ctxmap_find`(pattern, root, budget). Claude Desktop·Cursor 등의 stdio 설정에 위 블록을 넣으면 된다. 프로토콜 버전은 `2024-11-05`다.
 
-`initialize` 응답에는 `instructions`가 함께 실린다(한 문단, 약 150토큰). 에이전트가 도구를 고르기 전에 읽는 자리라, 어떤 일이 ctxmap 몫인지(여러 파일에 걸친 심볼 추적·수정과 호출자·테스트·다운스트림), 어떤 일은 `rg`·`Read`로 끝나는지, ctxmap이 이미 준 본문을 다시 읽지 말라는 것까지 여기에 적어 둔다.
+`initialize` 응답에는 `instructions`가 함께 실린다(한 문단, 약 140토큰). 에이전트가 도구를 고르기 전에 읽는 자리라, 어떤 일이 ctxmap 몫인지(여러 파일에 걸친 심볼 추적·수정과 호출자·테스트·다운스트림), 어떤 일은 `rg`·`Read`로 끝나는지, ctxmap이 이미 준 본문을 다시 읽지 말라는 것까지 여기에 적어 둔다.
 
 ### 에이전트에 심어 두기
 
