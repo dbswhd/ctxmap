@@ -37,7 +37,7 @@ def detect_lang(path: str) -> str | None:
 
 
 # Bump when extraction rules change: `store.update` rebuilds an index made by another version.
-EXTRACTOR = 4
+EXTRACTOR = 5
 
 
 def family(path: str) -> str:
@@ -437,14 +437,19 @@ def _alias_import(node, source: bytes, rel_path: str, python: bool):
         else:
             parts = []
         module = "/".join(parts + ([module[relative:].replace(".", "/")] if module[relative:] else []))
-        return local, name if module_node else "", module, statement
+        # `from X import Y as Z` may bind Y as a submodule of X, so `Z.attr()` is an attribute
+        # call on X/Y; `import X as Z` already points at the module itself. Which of Y's two
+        # readings holds is unknown here, so both travel in the binding and the file lookup in
+        # query._alias_definition drops the one that has no file.
+        attr_module = module if not module_node else "/".join(part for part in (module, name) if part)
+        return local, name if module_node else "", module, statement, attr_module
     statement = node.parent.parent.parent
     src = statement.child_by_field_name("source")
     module = _text(src, source)[1:-1]
     if not module.startswith(("./", "../")) or any(ch.type == "type" for ch in statement.children + node.children):
         return None
     module = posixpath.normpath(posixpath.join(posixpath.dirname(rel_path), module))
-    return local, name, module, statement
+    return local, name, module, statement, ""  # a value alias: its attributes are not a module's
 
 
 def _apply_aliases(root, source: bytes, rel_path: str, python: bool, imports: list, calls: list, edges: list[RawEdge]) -> None:
@@ -454,11 +459,11 @@ def _apply_aliases(root, source: bytes, rel_path: str, python: bool, imports: li
         binding = _alias_import(node, source, rel_path, python)
         if binding is None:
             continue
-        local, name, module, statement = binding
+        local, name, module, statement, attr_module = binding
         scope = next(_scopes(statement, root, python))
         if statement.parent == root or (python and scope.type == "function_definition"
                                         and statement.parent == scope.child_by_field_name("body")):
-            aliases[scope.id, local] = (name, module, node, statement.end_byte)
+            aliases[scope.id, local] = (name, module, node, statement.end_byte, attr_module)
     names = {name for _, name in aliases}
     if not names or root.has_error:
         return
@@ -529,9 +534,13 @@ def _apply_aliases(root, source: bytes, rel_path: str, python: bool, imports: li
             if key in shadowed:
                 break
             if key in aliases:
-                name, module, _, after = aliases[key]
-                if bool(name) != bool(member) and (not python or call.start_byte >= after):
-                    edge = RawEdge(owner, name or member, "calls", call.start_point[0] + 1, dst_module=module)
+                name, module, _, after, attr_module = aliases[key]
+                if member:
+                    target = (member, attr_module) if python and attr_module else None
+                else:
+                    target = (name, module) if name else None
+                if target is not None and (not python or call.start_byte >= after):
+                    edge = RawEdge(owner, target[0], "calls", call.start_point[0] + 1, dst_module=target[1])
                     if index is None:
                         edges.append(edge)
                     else:

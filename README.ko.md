@@ -118,7 +118,7 @@ meta(key, value)                                                      -- 엔트�
 ```
 
 * 파일마다 `module` 심볼을 하나 두고, 모듈 수준 호출/임포트의 `src_id`로 쓴다.
-* 일반 호출은 이름으로 연결하고 정의 후보가 여럿이면 표시한다. 명시적인 Python import나 상대 경로 ES named import의 별칭이 레포 내 정의 하나로 해석되면 호출부에 `[import alias]`를 표시한다.
+* 일반 호출은 이름으로 연결하고 정의 후보가 여럿이면 표시한다. 명시적인 Python import나 상대 경로 ES named import의 별칭이 레포 내 정의 하나로 해석되면 호출부에 `[import alias]`를 표시한다. 모듈 별칭은 속성 호출까지 잇는다 — `import pkg.sub as m`, `from pkg import sub as m` 모두 `m.fn()`을 `pkg/sub.py`의 `fn`에 연결한다(그 파일이 있을 때만).
 * 메서드 호출(`obj.x()`, 모듈 호출 `json.x()`은 제외)은 메서드에만 잇는다. 같은 파일에서는 호출한 쪽의 클래스가 먼저이고, 다른 파일의 여러 클래스가 `x`를 정의하면 선을 긋지 않는다. 테스트 파일의 가짜 클래스는 테스트에서 부를 때만 후보다.
 * 내장 컨테이너·문자열 메서드(`d.get()`, `items`, `append`, `join`, JS `map`, `push` 등)는 `self`/`this`나 import한 모듈에 붙은 게 아니면 호출로 기록하지 않는다. `get`을 정의한 클래스 하나에 `dict.get` 호출이 몰리지 않게 하려는 것이다. 이 규칙이 바뀌면 다음 `ctxmap map`이 색인을 처음부터 다시 만든다.
 * 인덱스는 `journal_mode=OFF`인 캐시다. 깨지면 다음 실행이 통째로 다시 만든다.

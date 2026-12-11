@@ -99,6 +99,96 @@ def test_old_indexes_are_readable_and_reindex_aliases_once(tmp_path):
         assert _callers(conn, symbol) == []
 
 
+def test_from_import_submodule_alias_links_attribute_calls(tmp_path):
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "__init__.py").write_text("")
+    (tmp_path / "pkg" / "submod.py").write_text("def fn(): return 42\n")
+    (tmp_path / "pkg" / "main.py").write_text('''from pkg import submod as sm
+
+def via_alias():
+    return sm.fn()
+''')
+    with store.connect(tmp_path) as conn:
+        check = store.update(tmp_path, conn)
+        symbol = _symbol(conn, "pkg/submod.py", "fn")
+        assert [(row["name"], row.get("import_alias")) for row in _callers(conn, symbol)] == [("via_alias", True)]
+        callers = dict(query.focus_payload(tmp_path, conn, "pkg/submod.py", check)["sections"])["callers"]
+        assert callers.count("[import alias]") == 1
+        calls = query._callees(conn, _symbol(conn, "pkg/main.py", "via_alias")["id"])
+        assert [(call["name"], call["definition"]["file"]) for call in calls] == [("fn", "pkg/submod.py")]
+
+
+def test_relative_from_import_submodule_alias_links_attribute_calls(tmp_path):
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "__init__.py").write_text("")
+    (tmp_path / "pkg" / "submod.py").write_text("def fn(): return 42\n")
+    (tmp_path / "pkg" / "main.py").write_text('''from . import submod as sm
+
+def via_alias():
+    return sm.fn()
+''')
+    with store.connect(tmp_path) as conn:
+        store.update(tmp_path, conn)
+        symbol = _symbol(conn, "pkg/submod.py", "fn")
+        assert [(row["name"], row.get("import_alias")) for row in _callers(conn, symbol)] == [("via_alias", True)]
+
+
+def test_from_import_value_alias_attribute_calls_stay_unlinked(tmp_path):
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "__init__.py").write_text("")
+    (tmp_path / "pkg" / "thing.py").write_text("def fn(): return 42\ndef attr(): return 1\n")
+    (tmp_path / "pkg" / "main.py").write_text('''from pkg import fn as f
+
+def not_a_module_call():
+    return f.attr()
+''')
+    with store.connect(tmp_path) as conn:
+        check = store.update(tmp_path, conn)
+        # `pkg/fn.py` does not exist, so the submodule reading is dropped and neither name is linked.
+        assert _callers(conn, _symbol(conn, "pkg/thing.py", "attr")) == []
+        assert _callers(conn, _symbol(conn, "pkg/thing.py", "fn")) == []
+        assert query._callees(conn, _symbol(conn, "pkg/main.py", "not_a_module_call")["id"]) == []
+        assert check["edges"] >= 1
+
+
+def test_namespace_and_module_import_aliases_still_link(tmp_path):
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "__init__.py").write_text("")
+    (tmp_path / "pkg" / "submod.py").write_text("def fn(): return 42\n")
+    (tmp_path / "pkg" / "main.py").write_text('''import pkg.submod as sm
+from pkg.submod import fn as x
+
+def via_namespace():
+    return sm.fn()
+
+def via_value():
+    return x()
+''')
+    with store.connect(tmp_path) as conn:
+        store.update(tmp_path, conn)
+        symbol = _symbol(conn, "pkg/submod.py", "fn")
+        assert [(row["name"], row.get("import_alias")) for row in _callers(conn, symbol)] == [
+            ("via_namespace", True), ("via_value", True),
+        ]
+
+
+def test_attribute_call_before_the_import_is_not_linked(tmp_path):
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "__init__.py").write_text("")
+    (tmp_path / "pkg" / "submod.py").write_text("def fn(): return 42\n")
+    (tmp_path / "pkg" / "main.py").write_text('''def early():
+    return sm.fn()
+
+from pkg import submod as sm
+''')
+    with store.connect(tmp_path) as conn:
+        store.update(tmp_path, conn)
+        # The alias edge needs the call to follow its import; the name-only candidate stays.
+        assert conn.execute("SELECT COUNT(*) FROM alias_calls").fetchone()[0] == 0
+        assert [(row["name"], bool(row.get("import_alias")))
+                for row in _callers(conn, _symbol(conn, "pkg/submod.py", "fn"))] == [("early", False)]
+
+
 def _symbol(conn, file, name):
     return dict(conn.execute("SELECT * FROM symbols WHERE file=? AND name=?", (file, name)).fetchone())
 

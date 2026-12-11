@@ -117,7 +117,7 @@ alias_calls(src_id, dst_name, dst_module, line)                        -- explic
 meta(key, value)                                                      -- entry points, counter cache
 ```
 
-Every file gets one `module` symbol, which is the source of module-level calls and imports. Ordinary edges resolve by name and report competing definitions. When an explicit Python or relative ES named import alias resolves to one local definition, the caller pack labels that call `[import alias]`. The index is a cache with `journal_mode=OFF` and the next run rebuilds it if damaged.
+Every file gets one `module` symbol, which is the source of module-level calls and imports. Ordinary edges resolve by name and report competing definitions. When an explicit Python or relative ES named import alias resolves to one local definition, the caller pack labels that call `[import alias]`. A module alias also carries attribute calls: `import pkg.sub as m` and `from pkg import sub as m` link `m.fn()` to `fn` in `pkg/sub.py` when that file exists. The index is a cache with `journal_mode=OFF` and the next run rebuilds it if damaged.
 
 ## What a pack looks like
 
