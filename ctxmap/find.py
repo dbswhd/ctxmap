@@ -139,7 +139,9 @@ _LINE_RX = re.compile(r"^(?P<path>.*?):(?P<line>\d+):(?P<text>.*)$")
 
 
 def _git_search(root: Path, pattern: str, ignore_case: bool) -> Search | None:
-    cmd = ["git", "-C", str(root), "grep", "-n", "-I", "--no-color"]
+    # -E: extended regex, the same dialect rg reads, so "normalize\\(text\\)" matches the
+    # call rather than becoming a BRE group ("normalizetext").
+    cmd = ["git", "-C", str(root), "grep", "-n", "-I", "-E", "--no-color"]
     if ignore_case:
         cmd.append("-i")
     cmd.extend(["-e", pattern])

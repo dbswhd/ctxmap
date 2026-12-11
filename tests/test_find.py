@@ -57,6 +57,20 @@ def test_search_backends_agree(find_ctx):
         assert {(h.path, h.line) for h in rg.hits} == {(h.path, h.line) for h in git.hits}
 
 
+def test_git_backend_reads_the_same_regex_dialect_as_rg(find_ctx):
+    """git grep runs with -E: `\(..\)` is a literal paren, not a BRE group for "normalizetext"."""
+    repo, _, _ = find_ctx
+    pattern = r"normalize\(text\)"
+    git = find.search(repo, pattern, backend="git")
+    python = find.search(repo, pattern, backend="python")
+    assert git.backend == "git-grep"
+    assert {h.path for h in git.hits} == {"app/core.py"}
+    assert {(h.path, h.line) for h in git.hits} == {(h.path, h.line) for h in python.hits}
+    if shutil.which("rg"):
+        rg = find.search(repo, pattern, backend="rg")
+        assert {(h.path, h.line) for h in rg.hits} == {(h.path, h.line) for h in git.hits}
+
+
 def test_smart_case_is_insensitive_without_uppercase(find_ctx):
     repo, _, _ = find_ctx
     lower = find.search(repo, "parse", backend="python")
@@ -145,9 +159,11 @@ def test_direct_test_comes_first(find_ctx):
     assert rows[0]["qualname"] == "test_parse"
 
 
-def test_find_shows_source_and_call_site(find_ctx):
+@pytest.mark.parametrize("backend", ["git", "python"])
+def test_find_shows_source_and_call_site(find_ctx, backend):
     repo, conn, check = find_ctx
-    text = _text(repo, conn, check, r"normalize\(text\)")["text"]  # a regex: bare parens would be a group
+    # a regex: bare parens would be a group, so every backend must read `\(..\)` as literal parens
+    text = _text(repo, conn, check, r"normalize\(text\)", backend=backend)["text"]
     assert "## parse" in text
     assert "def parse(text):" in text
     assert "## Callers of parse" in text
