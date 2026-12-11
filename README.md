@@ -32,7 +32,9 @@ An agent asked "where is `focus_payload` built, and what calls it?" does roughly
 - **`find`** — a text search (ripgrep, `git grep`, or a plain Python scan) regrouped by symbol, so the hits arrive with their owners, callers, tests and two hops of downstream instead of as raw lines.
 - **`serve`** — the same three operations as MCP tools (`ctxmap_map`, `ctxmap_focus`, `ctxmap_find`) over stdio, no SDK dependency.
 - **`ui`** — the pack the agent gets, in the browser: pick a symbol on the call graph and see its focus pack, token by token.
-- **`stats`** — index counters plus how many tokens and milliseconds `map`/`focus`/`find` have actually spent, logged to `.ctxmap/usage.jsonl`.
+- **`stats` / `usage`** — index counters plus how many tokens and milliseconds `map`/`focus`/`find` have actually spent, logged to `.ctxmap/usage.jsonl`; `usage --sessions` groups those calls by the agent conversation a hook recorded.
+- **`handoff`** — a session that is about to be cut short writes `docs/HANDOFF.md` (goal, done, next step, files, decisions, open questions, prohibitions). The next session reads it back with what changed since: staged, uncommitted, untracked and gone files, plus the one line that matters — is the "next step" the note names already in the tree?
+- **`hook`** — one entry point for Claude Code, Codex and Antigravity (`session-start` prints a two-line brief, `stop` auto-writes the note), so no session ends without a note and none starts blind.
 
 Parsing is tree-sitter for Python, JavaScript and TypeScript. Token counting uses `tiktoken`'s `cl100k_base` when it is installed, otherwise a heuristic that stays within about 7% on source code.
 
@@ -68,6 +70,10 @@ ctxmap focus tiny_service/app.py --root ~/src/my-project   # a file: the file, o
 ctxmap find  "(TODO|FIXME)" --root ~/src/my-project        # search, grouped per symbol
 ctxmap serve --root ~/src/my-project                       # MCP server on stdio
 ctxmap ui    --root ~/src/my-project                       # graph viewer at :8765
+ctxmap handoff --root ~/src/my-project                      # what moved since the last session's note
+ctxmap handoff --set --stdin --root ~/src/my-project        # pause: write the note yourself
+ctxmap handoff --brief --root ~/src/my-project              # two lines, for a SessionStart hook
+ctxmap usage --sessions --root ~/src/my-project             # tokens per agent session
 ```
 
 `map`, `focus` and `find` refresh the index incrementally before answering, so there is no separate indexing step to remember. `ctxmap index` exists for building the index without spending tokens, and `--full` rebuilds it from scratch.
@@ -86,6 +92,88 @@ When a multi-file trace leads to a text file without a symbol pack, `ctxmap focu
 | `--json` | structured output: text, token count, what was trimmed, index counters |
 
 `CTXMAP_TOKENIZER=chars` skips the tiktoken import (about 0.3 s) and uses the heuristic. `CTXMAP_NO_LOG=1` stops writing the usage log.
+
+## Session handoff
+
+Long sessions are where the money goes: in one measured Claude Code workflow, sessions over 150k tokens were 35% of the requests and 89% of the context tokens. `ctxmap handoff` makes ending a session cheap, and starting the next one honest.
+
+The note is `docs/HANDOFF.md` in the repository, not a row in the index: it is committed next to the work it describes, so review sees what a session claimed and what happened after. Seven sections, empty ones kept as prompts:
+
+```
+# HANDOFF
+<!-- commit: 3f94dc7 · at: 2026-12-12T03:20+09:00 -->
+## 목표
+## 지금까지
+## 다음 한 수
+## 건드린 파일
+## 정한 것
+## 열린 것
+## 금지
+```
+
+`ctxmap handoff` reports the drift and always keeps its last line:
+
+```
+$ ctxmap handoff
+note docs/HANDOFF.md · baseline 482e5b6 (+0 commits) · written 36s ago
+[stale] 2 changed since 482e5b6
+  ?? ctxmap/handoff.py +59 -0  <- next step names it
+  M  ctxmap/query.py   +5 -2
+[gone] 1 listed in the note, missing now
+  D  ctxmap/old_render.py  (in note · not on disk) · did you mean ctxmap/render.py?
+[new] 1 not in the note
+  ?? ctxmap/handoff.py +59 -0  <- next step names it
+[check] next step "ctxmap/handoff.py에 --auto 골격 추가" -> already there: ctxmap/handoff.py (??); decide whether it is done
+```
+
+- **stale** counts everything the baseline commit no longer describes: commits after it, staged and unstaged edits, and untracked files. `git diff <commit>` alone cannot see an untracked file, so `git status --porcelain` is merged in.
+- **gone** / **new** compare the note's own `건드린 파일` list against the tree. A gone path gets one "did you mean" candidate from the same directory (`difflib`, 0.6).
+- The **check** line is the point of the feature: if the next step names a file or symbol that already exists in the changed set, the previous session may have finished it without saying so.
+- The note file itself and `.ctxmap/` are excluded from all three lists — otherwise the note would report itself as work in progress forever.
+- `--check` prints one line and exits 1 when the note is stale (pre-commit, CI); outside a repository it exits 0. `--json` gives the same as data. Output is capped at 12 lines unless `--full`.
+
+The baseline commit lives in `.ctxmap/index.db`'s `meta` table *and* in the note's first comment. The index is a rebuildable cache, so the note is the durable copy: delete `.ctxmap/` and the next run reads the commit back out of the file.
+
+### `--auto`: a session that is ending fills the note itself
+
+```bash
+ctxmap handoff --auto --transcript ~/.claude/projects/-Users-me-proj/<session>.jsonl   # print
+ctxmap handoff --auto --transcript <log> --write                                       # save
+```
+
+It reads the last 400 lines of the session log backwards (those logs run to hundreds of megabytes; nothing is parsed whole) and fills only what a file can prove: `목표` from the last real user message (tool results and `<system-reminder>` blocks dropped, 200 characters), `지금까지` from the last assistant message, `건드린 파일` from git. `다음 한 수`, `정한 것` and `금지` are read-only for it — a rule the last session wrote is not erased by a hook with nothing to say — and sections nobody wrote get `_(자동 — 이어받는 세션이 채움)_` instead of invented prose. A broken line, an empty log or a missing file just means less is filled.
+
+Writes go through a temp file and `os.replace`, and an unchanged note (same sections, hashed) is not rewritten: Codex calls its notify hook on every turn, and a new timestamp per turn would be a git diff per turn.
+
+### `--brief`: what a SessionStart hook injects
+
+Two lines, no file names, about 35 tokens — above 120 is a test failure, and with no note the output is empty rather than a "nothing here" line:
+
+```
+HANDOFF 482e5b6 2026-12-12T03:33 · 다음: ctxmap/handoff.py에 --auto 골격 추가 · 이미 있음 1
+변경 2 · 없어짐 1 · 새 파일 0  (자세히: ctxmap handoff)
+```
+
+The names are one command away: injecting the whole note is noise, and an agent that knows the note exists can read it.
+
+### `hook`: three agents, three dialects
+
+```bash
+ctxmap hook session-start                        # Claude Code SessionStart (stdin JSON)
+ctxmap hook stop                                 # Claude Code Stop / PreCompact
+ctxmap hook stop --agent codex                   # Codex notify: payload is the last argv item
+ctxmap hook stop --agent antigravity             # Antigravity Stop (stdin JSON)
+```
+
+| | payload | `session-start` output | `stop` output |
+| --- | --- | --- | --- |
+| Claude Code | stdin JSON (`session_id`, `cwd`, `transcript_path`) | the brief as plain text | nothing |
+| Codex | last argv JSON (`thread-id`, `cwd`, `input-messages`, `last-assistant-message`) | — (no session-start event) | nothing |
+| Antigravity | stdin JSON (`conversationId`, `cwd`, `transcriptPath`, `fullyIdle`) | `{"injectSteps":[{"systemMessage":{"systemMessage":"…"}}]}` | `{}`, never `{"decision":"continue"}` |
+
+Every hook exits 0 and swallows its own errors: a failing hook breaks the agent's session. The payload's `cwd` is pulled up to the repository root, so the note lands in one place whichever subdirectory the agent was working in. Antigravity's `Stop` is skipped while `fullyIdle` is false — the session is not over.
+
+Hooks also record which conversation a run belongs to, in `.ctxmap/session` (`{id, agent, started}`). `usage.record()` adds `session` and `agent` to each line when that file exists and omits both when it does not, so older logs still read; `ctxmap usage` prints one line for the newest session and `--sessions` prints one per session with calls, token sum and time range.
 
 ## How it is put together
 
@@ -253,7 +341,7 @@ The graph takes hub symbols and files you are editing as seeds, then grows to 18
 ## Development
 
 ```bash
-.venv/bin/python -m pytest tests -q          # 110 tests
+.venv/bin/python -m pytest tests -q          # 168 tests
 .venv/bin/python bench.py .                  # the numbers above
 python samples/make_samples.py               # regenerate samples/ from a throwaway demo project
 python docs/make_preview.py --root .         # regenerate the two images above
@@ -270,11 +358,12 @@ ctxmap/
   ctxmap/find.py          ripgrep / git grep / python search, grouping and ranking
   ctxmap/render.py        token counting and budget trimming
   ctxmap/gitx.py          git log and status, lock-free
-  ctxmap/usage.py         .ctxmap/usage.jsonl, append-only
+  ctxmap/usage.py         .ctxmap/usage.jsonl, append-only, plus .ctxmap/session
+  ctxmap/handoff.py       docs/HANDOFF.md: write, read, drift, --auto, --brief, hook entry
   ctxmap/mcp_server.py    MCP over stdio
   ctxmap/ui.py            read-only HTTP viewer
   ctxmap/ui_static/       viewer assets, packaged with the module
-  tests/                  pytest, 110 tests
+  tests/                  pytest, 168 tests
   samples/                real output from a demo project, plus the script that makes it
   docs/                   preview images and the script that draws them
   bench.py                measurement script

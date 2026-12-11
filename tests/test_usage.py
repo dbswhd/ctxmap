@@ -58,6 +58,77 @@ def test_no_log_env_stops_writing(indexed, monkeypatch):
     assert not usage.log_path(repo).exists()
 
 
+# --------------------------------------------------------------------------- #
+# sessions: which agent conversation a run belongs to
+# --------------------------------------------------------------------------- #
+def test_session_from_payload_reads_each_agent_field():
+    assert usage.session_from_payload("claude", {"session_id": "s-1"}) == "s-1"
+    assert usage.session_from_payload("codex", {"thread-id": "t-1"}) == "t-1"
+    assert usage.session_from_payload("codex", {"session_id": "s-2"}) == "s-2"
+    assert usage.session_from_payload("antigravity", {"conversationId": "c-1"}) == "c-1"
+    assert usage.session_from_payload("antigravity", {"session_id": "s-3"}) == "s-3"
+    assert usage.session_from_payload("claude", {}) == ""
+    assert usage.session_from_payload("claude", {"session_id": "  "}) == ""
+
+
+def test_record_writes_session_and_agent_when_a_session_file_exists(indexed):
+    repo, conn, _ = indexed
+    conn.close()
+    assert usage.note_session(repo, "codex", {"thread-id": "thread-7"}) == "thread-7"
+    _run_cli(repo)
+    rows = _records(repo)
+    assert {r["session"] for r in rows} == {"thread-7"}
+    assert {r["agent"] for r in rows} == {"codex"}
+
+
+def test_record_keeps_the_session_when_a_payload_has_no_id(indexed):
+    repo, conn, _ = indexed
+    conn.close()
+    usage.note_session(repo, "claude", {"session_id": "s-keep"})
+    assert usage.note_session(repo, "claude", {}) == "s-keep"
+    assert usage.read_session(repo)["agent"] == "claude"
+
+
+def test_record_omits_session_without_a_session_file(indexed):
+    repo, conn, _ = indexed
+    conn.close()
+    _run_cli(repo)
+    assert set(_records(repo)[0]) == {"ts", "cmd", "target", "tokens", "ms", "source"}
+
+
+def test_a_broken_session_file_does_not_break_logging(indexed):
+    repo, conn, _ = indexed
+    conn.close()
+    usage.session_path(repo).parent.mkdir(parents=True, exist_ok=True)
+    usage.session_path(repo).write_text("{not json", encoding="utf-8")
+    _run_cli(repo)
+    rows = _records(repo)
+    assert len(rows) == 3
+    assert all("session" not in r for r in rows)
+    assert usage.read_session(repo) == {}
+
+
+def test_usage_sums_tokens_per_session(indexed):
+    repo, conn, _ = indexed
+    conn.close()
+    usage.note_session(repo, "claude", {"session_id": "s-a"})
+    cli._map_text(str(repo), 1200)
+    cli._focus_text(str(repo), "parse", 1800, 6, 6)
+    usage.note_session(repo, "codex", {"thread-id": "t-b"})
+    cli._find_text(str(repo), "normalize", 1800, 3, 3, False, "python")
+    rows = _records(repo)
+    report = usage.sessions(rows)
+    assert report["count"] == 2
+    by_id = {g["id"]: g for g in report["list"]}
+    assert by_id["s-a"]["calls"] == 2
+    assert by_id["s-a"]["agent"] == "claude"
+    assert by_id["s-a"]["tokens"] == sum(r["tokens"] for r in rows if r.get("session") == "s-a")
+    assert by_id["t-b"]["calls"] == 1
+    assert by_id["t-b"]["first"] and by_id["t-b"]["first"] <= by_id["t-b"]["last"]
+    assert {g["id"] for g in report["list"]} == {"s-a", "t-b"}
+    assert usage.sessions(rows, only="s-a")["calls"] == 2
+
+
 def test_no_log_only_accepts_off_values_that_mean_off(indexed, monkeypatch):
     repo, conn, _ = indexed
     conn.close()
