@@ -38,7 +38,7 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "root": {"type": "string", "description": "repository root", "default": "."},
+                "root": {"type": "string", "description": "repository root (defaults to the server root)"},
                 "budget": {"type": "integer", "default": 1200},
             },
         },
@@ -50,7 +50,7 @@ TOOLS = [
             "type": "object",
             "properties": {
                 "target": {"type": "string", "description": "symbol name, qualname, file path or path:start-end"},
-                "root": {"type": "string", "default": "."},
+                "root": {"type": "string", "description": "repository root (defaults to the server root)"},
                 "budget": {"type": "integer", "default": 1800},
             },
             "required": ["target"],
@@ -63,7 +63,7 @@ TOOLS = [
             "type": "object",
             "properties": {
                 "pattern": {"type": "string", "description": "regular expression (smart-case)"},
-                "root": {"type": "string", "default": "."},
+                "root": {"type": "string", "description": "repository root (defaults to the server root)"},
                 "budget": {"type": "integer", "default": 1800},
             },
             "required": ["pattern"],
@@ -77,7 +77,7 @@ TOOLS = [
         ),
         "inputSchema": {
             "type": "object",
-            "properties": {"root": {"type": "string", "description": "repository root", "default": "."}},
+            "properties": {"root": {"type": "string", "description": "repository root (defaults to the server root)"}},
         },
     },
     {
@@ -89,7 +89,7 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "root": {"type": "string", "description": "repository root", "default": "."},
+                "root": {"type": "string", "description": "repository root (defaults to the server root)"},
                 "goal": {"type": "string", "description": "목표: what this session set out to do"},
                 "done": {"type": "string", "description": "지금까지: what is actually finished"},
                 "next_step": {"type": "string", "description": "다음 한 수: the one next action"},
@@ -139,8 +139,8 @@ def _note_body(args: dict) -> str:
     return "\n\n".join(blocks)
 
 
-def _call(name: str, args: dict) -> dict:
-    root = args.get("root") or "."
+def _call(name: str, args: dict, root: str = ".") -> dict:
+    root = args.get("root") or root
     if name == "ctxmap_map":
         res = cli._map_text(root, int(args.get("budget", 1200)), source="mcp")
     elif name == "ctxmap_focus":
@@ -179,7 +179,7 @@ def _written(note: dict) -> str:
     return " · ".join(bits)
 
 
-def _handle(req: dict) -> dict | None:
+def _handle(req: dict, root: str = ".") -> dict | None:
     method = req.get("method")
     rid = req.get("id")
     params = req.get("params") or {}
@@ -197,7 +197,7 @@ def _handle(req: dict) -> dict | None:
         result = {"tools": TOOLS}
     elif method == "tools/call":
         try:
-            result = _call(params.get("name", ""), params.get("arguments") or {})
+            result = _call(params.get("name", ""), params.get("arguments") or {}, root)
         except Exception as exc:  # report tool errors in-band
             result = {"content": [{"type": "text", "text": f"ctxmap error: {exc}"}], "isError": True}
     elif method == "ping":
@@ -208,7 +208,8 @@ def _handle(req: dict) -> dict | None:
 
 
 def serve(root: str = ".") -> int:
-    sys.stderr.write(f"ctxmap MCP server ready (root={Path(root).resolve()})\n")
+    root = str(Path(root).resolve())
+    sys.stderr.write(f"ctxmap MCP server ready (root={root})\n")
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -217,7 +218,7 @@ def serve(root: str = ".") -> int:
             req = json.loads(line)
         except json.JSONDecodeError:
             continue
-        resp = _handle(req)
+        resp = _handle(req, root)
         if resp is not None:
             sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
             sys.stdout.flush()

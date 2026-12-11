@@ -43,6 +43,58 @@ def test_mcp_tools_call_returns_text(indexed):
     assert res["result"]["isError"] is False
 
 
+def test_stdio_uses_configured_root_and_refreshes_source(repo, tmp_path, monkeypatch, capsys):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    write(elsewhere, "other.py", "def other():\n    return 'override'\n")
+    monkeypatch.chdir(elsewhere)
+
+    def request(number, target, root=None):
+        arguments = {"target": target}
+        if root is not None:
+            arguments["root"] = str(root)
+        return json.dumps({"method": "tools/call", "id": number,
+                           "params": {"name": "ctxmap_focus", "arguments": arguments}})
+
+    def stdin():
+        yield request(1, "parse")
+        assert not (elsewhere / ".ctxmap").exists()
+        write(repo, "app/core.py", "def parse(text):\n    return 'updated_value'\n")
+        yield request(2, "parse")
+        yield request(3, "other", elsewhere)
+
+    monkeypatch.setattr(mcp_server.sys, "stdin", stdin())
+    assert mcp_server.serve(str(repo)) == 0
+    first, second, third = (json.loads(line)["result"]["content"][0]["text"]
+                            for line in capsys.readouterr().out.splitlines())
+    assert "return normalize(text)" in first
+    assert "return 'updated_value'" in second
+    assert "return 'override'" in third
+
+
+def test_focus_method_only_lists_callers_of_its_owner(indexed):
+    repo, conn, _ = indexed
+    write(repo, "app/queues.py", """class QueueA:
+    def run(self):
+        return 1
+
+    def start_a(self):
+        return self.run()
+
+
+class QueueB:
+    def run(self):
+        return 2
+
+    def start_b(self):
+        return self.run()
+""")
+    payload = query.focus_payload(repo, conn, "QueueA.run", store.update(repo, conn))
+    callers = dict(payload["sections"])["callers"]
+    assert "QueueA.start_a" in callers
+    assert "QueueB.start_b" not in callers
+
+
 def test_mcp_find_tool_returns_symbol_pack(indexed):
     repo, conn, check = indexed
     conn.close()

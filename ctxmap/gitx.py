@@ -5,11 +5,12 @@ import subprocess
 from pathlib import Path
 
 
-def _run(root: str | Path, *args: str, strip: bool = True, allow_difference: bool = False) -> str:
+def _run(root: str | Path, *args: str, strip: bool = True, allow_difference: bool = False,
+         timeout: float = 20) -> str:
     try:
         out = subprocess.run(
             ["git", "-C", str(root), *args],
-            capture_output=True, text=True, errors="replace", timeout=20,
+            capture_output=True, text=True, errors="replace", timeout=timeout,
         )
         if out.returncode != 0 and not (allow_difference and out.returncode == 1):
             return ""
@@ -94,14 +95,15 @@ def _status_label(x: str, y: str) -> str:
     return "M"
 
 
-def _status_entries(root: str | Path) -> list[dict]:
+def _status_entries(root: str | Path, *, timeout: float = 20) -> list[dict]:
     """`git status --porcelain -z -uall` -> one dict per changed path.
 
     Staged and unstaged changes both count (`git status` reports the path once,
     with X/Y telling which side moved).  Untracked files are `??`, and deleted
     paths are kept so the map can say a symbol file is gone rather than stale.
     """
-    raw = _run(root, "status", "--porcelain", "-z", "--untracked-files=all", strip=False)
+    raw = _run(root, "--no-optional-locks", "status", "--porcelain", "-z", "--untracked-files=all",
+               strip=False, timeout=timeout)
     if not raw:
         return []
     parts = raw.split("\0")

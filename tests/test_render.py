@@ -66,6 +66,20 @@ def test_budget_trims_sections_and_reports_tokens(indexed):
     assert "def parse(text):" in tight["text"]  # the must-keep section survives
 
 
+def test_budget_counts_final_unicode_text_and_returns_only_fitted_sections():
+    source = "## Source\n" + "토큰 예산 한글 테스트🚀\n" * 100
+    payload = {"title": "# ctxmap focus", "subtitle": "root /example",
+               "sections": [("source", source), ("file:{other}", "another section")],
+               "footer": "[index] changed 1"}
+    fitted = render.fit(payload, 100, details=True)
+    kept = fitted["section_details"][0]
+    assert kept["truncated"] and kept["kept"]
+    assert kept["text"] in fitted["text"] and source not in fitted["text"]
+    assert kept["tokens"] == render.count_tokens(kept["text"])
+    assert fitted["tokens"] == render.count_tokens(fitted["text"]) <= 100
+    assert render.fit(payload, 0)["text"] == ""
+
+
 def test_budget_monotonic_on_map(indexed):
     repo, conn, check = indexed
     payload = query.map_payload(repo, conn, check, check)

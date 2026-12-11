@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import stat
 import subprocess
 import time
 from pathlib import Path
@@ -67,8 +68,6 @@ CREATE INDEX IF NOT EXISTS idx_alias_calls_dst ON alias_calls(dst_name);
 CREATE INDEX IF NOT EXISTS idx_alias_calls_src ON alias_calls(src_id, kind);
 """
 
-GENERATION = 0  # bumped on every update so downstream caches can invalidate
-
 SKIP_DIRS = {
     ".git", ".hg", ".svn", ".venv", "venv", "env", "node_modules", "__pycache__",
     ".ctxmap", ".mypy_cache", ".pytest_cache", ".ruff_cache", "dist", "build",
@@ -89,10 +88,23 @@ def alias_kind_column(conn: sqlite3.Connection) -> bool:
     return "kind" in {r[1] for r in conn.execute("PRAGMA table_info(alias_calls)")}
 
 
-def connect(root: str | os.PathLike) -> sqlite3.Connection:
-    path = db_path(root)
+def connect(root: str | os.PathLike, *, path: Path | None = None) -> sqlite3.Connection:
+    path = path if path is not None else db_path(root)
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path, timeout=10)
+    try:
+        _init_index(root, conn)
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def is_corrupt(exc: sqlite3.DatabaseError) -> bool:
+    return getattr(exc, "sqlite_errorcode", 0) & 0xff in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
+
+
+def _init_index(root: str | os.PathLike, conn: sqlite3.Connection) -> None:
     conn.row_factory = sqlite3.Row
     fresh = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='files'").fetchone() is None
     if fresh:
@@ -110,11 +122,19 @@ def connect(root: str | os.PathLike) -> sqlite3.Connection:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_alias_calls_src ON alias_calls(src_id, kind)")
         conn.execute("DELETE FROM meta WHERE key='extractor'")
         conn.commit()
-    # The index is a rebuildable cache: trade crash durability for speed.
-    conn.execute("PRAGMA journal_mode=OFF")
-    conn.execute("PRAGMA synchronous=OFF")
+    conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute("PRAGMA temp_store=MEMORY")
-    return conn
+
+
+def source_stat(root: Path, rel: str) -> os.stat_result:
+    """Stat a regular source file without accepting symlink paths."""
+    path = root / rel
+    if not path.is_relative_to(root) or Path(os.path.realpath(path)) != path:
+        raise FileNotFoundError(rel)
+    st = path.stat(follow_symlinks=False)
+    if not stat.S_ISREG(st.st_mode):
+        raise FileNotFoundError(rel)
+    return st
 
 
 def tracked_files(root: str | os.PathLike) -> list[str]:
@@ -129,16 +149,19 @@ def tracked_files(root: str | os.PathLike) -> list[str]:
     try:
         out = subprocess.run(
             ["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+            env={**os.environ, "LC_ALL": "C"},
             capture_output=True, check=True, timeout=30,
         ).stdout
         files = [
             f.decode("utf-8", "replace") for f in out.split(b"\0")
             if f and not f.decode("utf-8", "replace").startswith(".ctxmap/")
         ]
-        if files:
-            return list(dict.fromkeys(files))
-    except (OSError, subprocess.SubprocessError):
+        return list(dict.fromkeys(files))
+    except FileNotFoundError:  # Git is optional for non-worktree indexing.
         pass
+    except subprocess.CalledProcessError as exc:
+        if b"not a git repository" not in exc.stderr:
+            raise
     found: list[str] = []
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and not d.startswith("."))
@@ -194,7 +217,7 @@ def update(root: str | os.PathLike, conn: sqlite3.Connection, full: bool = False
     tracked_set: set[str] = set()
     for rel in tracked:
         try:
-            st = (root / rel).stat()
+            st = source_stat(root, rel)
         except OSError:  # tracked but gone from disk -> treat as removed
             continue
         tracked_set.add(rel)
@@ -221,8 +244,8 @@ def update(root: str | os.PathLike, conn: sqlite3.Connection, full: bool = False
         fp = root / rel
         lang = langs.detect_lang(rel)
         try:
+            st = source_stat(root, rel)
             data = fp.read_bytes()
-            st = fp.stat()
         except OSError:
             continue
         t1 = time.perf_counter()
@@ -272,9 +295,6 @@ def update(root: str | os.PathLike, conn: sqlite3.Connection, full: bool = False
     else:
         counts = counters(conn)
     conn.commit()
-    global GENERATION
-    GENERATION += 1
-
     return {
         "root": str(root),
         "changed": len(changed),

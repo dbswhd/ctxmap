@@ -1,11 +1,85 @@
 """Incremental index behaviour: add / modify / delete / no-op."""
+import sqlite3
+import subprocess
+
+import pytest
+
 from conftest import write
 
-from ctxmap import langs, store
+from ctxmap import cli, langs, query, store
 
 
 def _names(conn, rel):
     return {r[0] for r in conn.execute("SELECT name FROM symbols WHERE file=? AND kind<>'module'", (rel,))}
+
+
+def test_non_database_index_recovers_without_deleting_usage(repo):
+    db = store.db_path(repo)
+    db.parent.mkdir(exist_ok=True)
+    db.write_bytes(b"not a sqlite database" * 20)
+    log = write(repo, ".ctxmap/usage.jsonl", '{"cmd":"map"}\n')
+    _, conn, check = cli._open(str(repo))
+    try:
+        assert check["files"] == 5
+        assert log.read_text() == '{"cmd":"map"}\n'
+    finally:
+        conn.close()
+
+
+def test_busy_index_is_left_intact(indexed, monkeypatch):
+    repo, owner, _ = indexed
+    log = write(repo, ".ctxmap/usage.jsonl", '{"cmd":"map"}\n')
+    db = store.db_path(repo)
+    before = db.stat().st_ino
+    owner.execute("BEGIN IMMEDIATE")
+    connect = store.connect
+
+    def connect_without_wait(*args, **kwargs):
+        conn = connect(*args, **kwargs)
+        conn.execute("PRAGMA busy_timeout=0")
+        return conn
+
+    monkeypatch.setattr(store, "connect", connect_without_wait)
+    with pytest.raises(sqlite3.OperationalError) as error:
+        cli._open(str(repo), full=True)
+    assert error.value.sqlite_errorcode == sqlite3.SQLITE_BUSY
+    assert db.stat().st_ino == before
+    assert log.read_text() == '{"cmd":"map"}\n'
+    owner.rollback()
+
+
+def test_corrupt_index_with_sqlite_sidecars_is_not_replaced(indexed):
+    repo, owner, _ = indexed
+    db = store.db_path(repo)
+    assert owner.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+    owner.execute("UPDATE meta SET value='789' WHERE key='count.symbols'")
+    owner.commit()
+    sidecar = db.with_name(db.name + "-wal")
+    before = sidecar.read_bytes()
+    with db.open("r+b") as handle:
+        handle.write(b"not a sqlite database")
+    with pytest.raises(sqlite3.DatabaseError, match="SQLite sidecars"):
+        cli._open(str(repo))
+    assert db.read_bytes().startswith(b"not a sqlite database")
+    assert sidecar.read_bytes() == before
+
+
+def test_empty_git_listing_does_not_index_ignored_files(tmp_path):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    write(tmp_path, ".git/info/exclude", "ignored.py\n")
+    write(tmp_path, "ignored.py", "def ignored(): pass\n")
+    assert store.tracked_files(tmp_path) == []
+
+
+def test_symlink_replacement_is_removed_from_index(indexed, tmp_path):
+    repo, conn, _ = indexed
+    external = write(tmp_path, "external.py", "def external(): pass\n")
+    local = repo / "app/other.py"
+    local.unlink()
+    local.symlink_to(external)
+    assert query.read_lines(repo, "app/other.py") == []
+    assert store.update(repo, conn)["removed"] == 1
+    assert not _names(conn, "app/other.py")
 
 
 def test_first_index_counts(indexed):

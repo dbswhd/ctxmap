@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import re
 import sqlite3
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from . import gitx, langs, store
@@ -19,17 +21,32 @@ SNIPPET_LINES = 12  # body head shown for a downstream definition when the budge
 WHOLE_FILE_LINES = 120  # a file focus this short sends the file, not a pack of core symbols
 FILE_HEAD_LINES = 60   # ... and a symbol-less file too long for that sends this many lines
 _ALIAS_CHAIN = 3       # re-export hops `pkg/__init__.py` may stand between a call and its definition
-_lines_cache: dict[tuple[str, str], list[str]] = {}
+_request_cache: ContextVar[dict | None] = ContextVar("request_cache", default=None)
+
+
+@contextmanager
+def request_cache():
+    token = _request_cache.set({})
+    try:
+        yield
+    finally:
+        _request_cache.reset(token)
 
 
 def read_lines(root: str | Path, rel: str) -> list[str]:
-    key = (str(root), rel)
-    if key not in _lines_cache:
-        try:
-            _lines_cache[key] = (Path(root) / rel).read_text(encoding="utf-8", errors="replace").splitlines()
-        except OSError:
-            _lines_cache[key] = []
-    return _lines_cache[key]
+    key = ("lines", str(root), rel)
+    cache = _request_cache.get()
+    if cache is not None and key in cache:
+        return cache[key]
+    try:
+        path = Path(root).resolve()
+        store.source_stat(path, rel)
+        lines = (path / rel).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        lines = []
+    if cache is not None:
+        cache[key] = lines
+    return lines
 
 
 def numbered(lines: list[str], start: int, end: int, width: int | None = None) -> str:
@@ -84,22 +101,20 @@ def _is_test_file(path: str) -> bool:
     return langs.is_test_path(path)
 
 
-_import_cache: dict[tuple[str, int], dict[str, set[str]]] = {}
-
-
 def _imports(conn: sqlite3.Connection) -> dict[str, set[str]]:
-    """file -> the module names it imports (cached per index generation)."""
-    path = conn.execute("PRAGMA database_list").fetchone()[2]
-    key = (path, store.GENERATION)
-    if key not in _import_cache:
-        idx: dict[str, set[str]] = {}
-        for f, dst in conn.execute(
-            "SELECT s.file, e.dst_name FROM edges e JOIN symbols s ON s.id=e.src_id WHERE e.kind='imports'"
-        ):
-            idx.setdefault(f, set()).add(dst)
-        _import_cache.clear()
-        _import_cache[key] = idx
-    return _import_cache[key]
+    """File -> imported module names for the current index read."""
+    cache = _request_cache.get()
+    key = ("imports", conn)
+    if cache is not None and key in cache:
+        return cache[key]
+    idx: dict[str, set[str]] = {}
+    for f, dst in conn.execute(
+        "SELECT s.file, e.dst_name FROM edges e JOIN symbols s ON s.id=e.src_id WHERE e.kind='imports'"
+    ):
+        idx.setdefault(f, set()).add(dst)
+    if cache is not None:
+        cache[key] = idx
+    return idx
 
 
 def _import_related(conn: sqlite3.Connection, caller_file: str, target_file: str) -> bool:
@@ -156,9 +171,6 @@ def plumbing_module(path: str) -> bool:
     return stem in _PLUMBING_STEMS or stem.endswith(("_util", "_utils", "_helpers", "_common", "_config"))
 
 
-_fanout_cache: dict[tuple, dict] = {}
-
-
 def call_fanout(conn: sqlite3.Connection, name: str, definition_file: str) -> dict:
     """Production callers of `name`: name-level, and restricted to real importers.
 
@@ -168,10 +180,10 @@ def call_fanout(conn: sqlite3.Connection, name: str, definition_file: str) -> di
     the signal that the name is generic and the definition is plumbing, while
     `parse` or `Node.walk` are called by the code that really imports them.
     """
-    db = conn.execute("PRAGMA database_list").fetchone()[2]
-    key = (db, store.GENERATION, name, definition_file)
-    if key in _fanout_cache:
-        return _fanout_cache[key]
+    cache = _request_cache.get()
+    key = ("fanout", conn, name, definition_file)
+    if cache is not None and key in cache:
+        return cache[key]
     files: set[str] = set()
     sites: set[int] = set()
     related_sites: set[int] = set()
@@ -191,7 +203,8 @@ def call_fanout(conn: sqlite3.Connection, name: str, definition_file: str) -> di
         "callers": len(sites),
         "related_callers": len(related_sites),
     }
-    _fanout_cache[key] = fan
+    if cache is not None:
+        cache[key] = fan
     return fan
 
 
@@ -615,7 +628,7 @@ def _callers(conn: sqlite3.Connection, name: str, skip_id: int | None, exclude_t
              prefer_file: str | None = None, strict: bool = False, stats: dict | None = None) -> list[dict]:
     rows = [_row(r) for r in conn.execute(
         """
-        SELECT e.line AS call_line, s.id, s.file, s.name, s.qualname, s.kind, s.start_line, s.end_line, s.sig
+        SELECT e.line AS call_line, s.*, e.*
         FROM edges e JOIN symbols s ON s.id = e.src_id
         WHERE e.kind = 'calls' AND e.dst_name = ? AND (? IS NULL OR s.id <> ?)
         ORDER BY s.file, e.line
@@ -624,19 +637,28 @@ def _callers(conn: sqlite3.Connection, name: str, skip_id: int | None, exclude_t
     )]
     target = conn.execute("SELECT * FROM symbols WHERE id=?", (skip_id,)).fetchone() if skip_id else None
     explicit = _alias_callers(conn, _row(target)) if target is not None else []
-    out, seen, dropped = [], set(), 0
+    method = target is not None and "." in target["qualname"]
+    defs = [_row(r) for r in conn.execute(
+        "SELECT * FROM symbols WHERE name=? AND kind<>'module' ORDER BY file, start_line, id", (name,),
+    )] if method else []
+    out, seen, dropped = [], set(), set()
     for r in explicit + rows:
         if r["id"] in seen:
             continue
         if exclude_tests and _is_test_file(r["file"]):
             continue
-        seen.add(r["id"])
         if strict and prefer_file and not r.get("import_alias") and not _import_related(conn, r["file"], prefer_file):
-            dropped += 1
+            dropped.add(r["id"])
             continue
+        if method and not r.get("import_alias"):
+            resolved = langs.pick_definition(defs, r["file"], r["qualname"], member=bool(r.get("member")))
+            if resolved is None or resolved["id"] != target["id"]:
+                dropped.add(r["id"])
+                continue
+        seen.add(r["id"])
         out.append(r)
     if stats is not None:
-        stats["name_only"] = stats.get("name_only", 0) + dropped
+        stats["name_only"] = stats.get("name_only", 0) + len(dropped - seen)
     if prefer_file:
         want = langs.detect_lang(prefer_file)
         out.sort(key=lambda r: (not r.get("import_alias"), langs.detect_lang(r["file"]) != want,
@@ -779,12 +801,13 @@ def _text_file_focus(root: Path, target: str) -> dict | None:
         relative = target_path.relative_to(root)
         rel = relative.as_posix()
         parts = (part.casefold() for part in relative.parts)
-        if (target_path.resolve() != target_path or any(
+        if any(
             part in (".git", ".ctxmap", ".env") or part.startswith(".env.") for part in parts
-        )):
+        ):
             return None
+        store.source_stat(root, rel)
         status = gitx.file_status(root, rel)
-        if not status or not target_path.is_file():
+        if not status:
             return None
         source = target_path.read_text(encoding="utf-8")
     except (OSError, UnicodeError, ValueError, RuntimeError):
@@ -817,6 +840,7 @@ def _text_file_focus(root: Path, target: str) -> dict | None:
     }
 
 
+@request_cache()
 def focus_payload(
     root: str | Path,
     conn: sqlite3.Connection,

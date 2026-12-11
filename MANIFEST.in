@@ -1,0 +1,3 @@
+include README.ko.md
+include docs/preview-*.png
+prune tests
