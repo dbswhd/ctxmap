@@ -17,6 +17,7 @@ drawing a line.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -461,10 +462,12 @@ def usage(root) -> dict:
 
 def render_page() -> bytes:
     """한 장짜리 화면. 왼쪽 그래프는 심볼을 고르는 곳, 오른쪽은 에이전트가 받는 팩. 데이터는 `/api/*`에서 받는다."""
+    # 앞단(atlaas 중계·Cloudflare·브라우저)이 예전 JS/CSS를 쥐고 있지 않게, 내용이 바뀌면 주소도 바뀐다
+    v = hashlib.sha1(b"".join((STATIC_DIR / n).read_bytes() for n in ("ctxmap.js", "ctxmap.css"))).hexdigest()[:10]
     return """<!doctype html>
 <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark"><title>ctxmap</title>
-<link rel="stylesheet" href="/static/ctxmap.css"><script src="/static/ctxmap.js" defer></script></head>
+<link rel="stylesheet" href="/static/ctxmap.css?v=__V__"><script src="/static/ctxmap.js?v=__V__" defer></script></head>
 <body>
 <main>
 <section class="stage">
@@ -478,7 +481,7 @@ def render_page() -> bytes:
 </section>
 <aside class="pack" id="pack" aria-live="polite"></aside>
 </main>
-</body></html>""".encode()
+</body></html>""".replace("__V__", v).encode()
 
 
 def _asset(name: str) -> Path | None:

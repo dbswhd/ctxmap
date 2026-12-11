@@ -1,5 +1,6 @@
 """`ctxmap ui`: read-only HTTP viewer over `.ctxmap/index.db`."""
 import json
+import re
 import subprocess
 import sys
 import threading
@@ -148,6 +149,9 @@ def test_page_and_static_assets_load(server):
     assert status == 200 and ctype.startswith("text/html")
     assert b'id="graph"' in body and b"/static/ctxmap.js" in body
 
+    v = re.search(rb'/static/ctxmap\.js\?v=([0-9a-f]{10})"', body)  # 내용이 바뀌면 주소가 바뀌어 앞단 캐시를 건너뛴다
+    assert v and f"/static/ctxmap.css?v={v.group(1).decode()}".encode() in body
+    assert get(srv, f"/static/ctxmap.js?v={v.group(1).decode()}")[0] == 200
     status, ctype, js = get(srv, "/static/ctxmap.js")
     assert status == 200 and "javascript" in ctype
     assert b"/api/graph" in js and b"/api/pack" in js and b"/ctxmap/api" not in js
