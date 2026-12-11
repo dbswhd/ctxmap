@@ -12,6 +12,7 @@ never load it.
 Index shape it reads (the same tables ctxmap writes):
   symbols(id, file, name, qualname, kind, start_line, end_line, sig)
   edges(src_id, dst_name, kind, line)   kind: calls | imports | inherits | tests
+  alias_calls(src_id, dst_name, dst_module, line, kind)
 Edges point at a name, so the viewer resolves each name to one symbol before
 drawing a line.
 """
@@ -22,7 +23,6 @@ import json
 import os
 import re
 import sqlite3
-import subprocess
 import sys
 import threading
 import webbrowser
@@ -32,13 +32,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
-from . import langs
+from . import gitx, langs, store
 
 MAX_NODES = 180
 MAX_LINKS = 1600
 EDGE_KINDS = ("calls", "imports", "inherits", "tests")
 NEIGHBOURS = 6  # callers / callees / tests carried to the inspector
-USAGE_RECENT = 10
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
 MAP_BUDGET, FOCUS_BUDGET = 1200, 1800  # `ctxmap map` / `ctxmap focus`의 기본 예산과 같게
@@ -78,6 +77,8 @@ def _counts(conn) -> dict[str, int]:
             counts["files"] = conn.execute("SELECT COUNT(*) FROM files").fetchone()[0]
             counts["symbols"] = conn.execute("SELECT COUNT(*) FROM symbols").fetchone()[0]
             counts["edges"] = conn.execute("SELECT COUNT(*) FROM edges").fetchone()[0]
+            if store.has_alias_index(conn):
+                counts["edges"] += conn.execute("SELECT COUNT(*) FROM alias_calls").fetchone()[0]
         except Exception:
             pass
     return counts
@@ -155,32 +156,9 @@ def discover(root) -> list[dict]:
     return sorted(repos, key=lambda r: (not r["available"], r["name"].lower()))
 
 
-def find_repo(name: str, root) -> dict | None:
-    return next((r for r in discover(root) if r["name"] == name), None)
-
-
 def modified_files(root: Path, timeout: float = 2.0) -> set[str]:
-    """`git status --porcelain`으로 수정 중인 파일. `--no-optional-locks`라 git 인덱스를 쓰지 않는다."""
-    try:
-        done = subprocess.run(
-            ["git", "--no-optional-locks", "-C", str(root), "status", "--porcelain"],
-            capture_output=True, timeout=timeout, check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return set()
-    if done.returncode != 0:
-        return set()
-    files = set()
-    for line in done.stdout.decode("utf-8", "replace").splitlines():
-        if len(line) < 4:
-            continue
-        path = line[3:].strip()
-        if " -> " in path:  # 이름 바뀐 파일은 새 이름으로
-            path = path.split(" -> ", 1)[1]
-        path = path.strip('"')
-        if path and not path.endswith("/"):  # `git status`는 새 디렉터리를 `dir/`로 준다
-            files.add(path)
-    return files
+    """`git status`에 나온 변경 파일 경로."""
+    return {entry["path"] for entry in gitx._status_entries(root, timeout=timeout)}
 
 
 def _resolve(name: str, by_name: dict[str, list[dict]], src_file: str = "", src_qual: str = "",
@@ -208,6 +186,27 @@ def load_symbols(conn) -> tuple[list[dict], list[tuple]]:
         f"SELECT src_id, dst_name, kind, line, {member} FROM edges WHERE kind IN (%s)" % ",".join("?" * len(EDGE_KINDS)),
         EDGE_KINDS)]
     return syms, edges
+
+
+def _alias_edges(conn) -> list[tuple[int, int, str, int]]:
+    from . import query
+
+    if not store.has_alias_index(conn):
+        return []
+    definitions: dict[tuple[str, str, str], dict | None] = {}
+    edges = []
+    call_filter = " WHERE a.kind='calls'" if store.alias_kind_column(conn) else ""
+    for source, name, module, line, file in conn.execute(
+        "SELECT a.src_id, a.dst_name, a.dst_module, a.line, s.file "
+        "FROM alias_calls a JOIN symbols s ON s.id = a.src_id" + call_filter
+    ):
+        key = (name, module, langs.family(file))
+        if key not in definitions:
+            definitions[key] = query._alias_definition(conn, *key)
+        target = definitions[key]
+        if target and source != target["id"]:
+            edges.append((source, target["id"], "calls", line))
+    return edges
 
 
 def _pick(by_id: dict[int, dict], rank: list[dict], degree: dict[int, int],
@@ -266,7 +265,9 @@ def graph(root, max_nodes: int = MAX_NODES, modified: set[str] | None = None) ->
     try:
         conn = _connect(db)
         try:
+            conn.execute("BEGIN")
             syms, raw = load_symbols(conn)
+            resolved = _alias_edges(conn)
             counts = _counts(conn)
         finally:
             conn.close()
@@ -280,7 +281,6 @@ def graph(root, max_nodes: int = MAX_NODES, modified: set[str] | None = None) ->
         by_name.setdefault(s["name"], []).append(s)
 
     # 이름으로 푼 엣지 (자기 자신으로 돌아오는 선은 버린다)
-    resolved: list[tuple[int, int, str, int]] = []
     for src_id, dst_name, kind, line, member in raw:
         src = by_id.get(src_id)
         if not src:
@@ -373,6 +373,7 @@ def pack(root, target: str = "") -> dict:
     try:
         conn = _connect(db)
         try:
+            conn.execute("BEGIN")
             counts = _counts(conn)
             check = {"total_ms": 0.0, "changed": 0, "parse_ms": 0.0, **counts}
             payload = (query.focus_payload(root, conn, target, check, budget=budget) if target
@@ -383,66 +384,17 @@ def pack(root, target: str = "") -> dict:
         return {"available": False, "reason": "unreadable"}
     # ui는 색인을 갱신하지 않으므로 증분 검사 줄 대신 그 사실을 적는다
     payload["footer"] = re.sub(r"\[index\][^\n]*", "[index] ui preview · read-only, not re-indexed", payload["footer"])
-    fit = render.fit(payload, budget, must_keep=None if target else 0)
-    sections = [{"name": name, "text": text.strip("\n"), "tokens": render.count_tokens(text.strip("\n")) + 1,
-                 "kept": name not in fit["trimmed"], "truncated": f"{name}(truncated)" in fit["trimmed"]}
-                for name, text in payload["sections"] if text.strip("\n")]
+    fit = render.fit(payload, budget, must_keep=None if target else 0, details=True)
     return {"available": True, "cmd": "focus" if target else "map", "target": target,
             "kind": payload.get("kind"), "text": fit["text"], "tokens": fit["tokens"], "budget": budget,
-            "sections": sections, "resolved": _resolved(payload) if payload.get("kind") == "symbol" else None}
+            "sections": fit["section_details"],
+            "resolved": _resolved(payload) if payload.get("kind") == "symbol" else None}
 
 
 def _resolved(payload: dict) -> dict | None:
     """focus가 실제로 고른 정의(이름이 여럿일 때 화면에서 고른 것과 다를 수 있다)."""
     m = re.search(r"· (\S+?):(\d+)-(\d+)", payload.get("title", ""))
     return {"file": m.group(1), "line": int(m.group(2))} if m else None
-
-
-def usage(root) -> dict:
-    """`.ctxmap/usage.jsonl` 누적 사용량. 파일이 없거나 줄이 깨져도 조용히 0으로 센다."""
-    counts = {"runs": 0, "tokens": 0.0, "ms": 0.0}
-    by_cmd: dict[str, dict] = {}
-    recent: deque = deque(maxlen=USAGE_RECENT)
-    try:
-        with (Path(root) / ".ctxmap" / "usage.jsonl").open(encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    entry = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(entry, dict) or not entry.get("cmd"):
-                    continue
-                cmd = str(entry["cmd"])
-                try:
-                    tokens, ms = int(entry.get("tokens") or 0), float(entry.get("ms") or 0)
-                except (TypeError, ValueError):
-                    tokens, ms = 0, 0.0
-                counts["runs"] += 1
-                counts["tokens"] += tokens
-                counts["ms"] += ms
-                bucket = by_cmd.setdefault(cmd, {"runs": 0, "tokens": 0.0, "ms": 0.0})
-                bucket["runs"] += 1
-                bucket["tokens"] += tokens
-                bucket["ms"] += ms
-                recent.append({"ts": str(entry.get("ts") or ""), "cmd": cmd,
-                               "target": str(entry.get("target") or ""), "tokens": tokens,
-                               "ms": round(ms), "source": str(entry.get("source") or "cli")})
-    except OSError:
-        return {"runs": 0, "avg_tokens": 0, "avg_ms": 0, "by_cmd": {}, "recent": []}
-    runs = counts["runs"]
-    return {
-        "runs": runs,
-        "avg_tokens": round(counts["tokens"] / runs) if runs else 0,
-        "avg_ms": round(counts["ms"] / runs) if runs else 0,
-        "by_cmd": {cmd: {"runs": b["runs"],
-                         "tokens": round(b["tokens"] / b["runs"]) if b["runs"] else 0,
-                         "ms": round(b["ms"] / b["runs"]) if b["runs"] else 0}
-                   for cmd, b in sorted(by_cmd.items())},
-        "recent": list(recent)[::-1],
-    }
 
 
 # ---------- 화면 ----------
@@ -530,7 +482,7 @@ class _Handler(BaseHTTPRequestHandler):
             max_nodes = MAX_NODES
         root = Path(repo["path"])
         payload = graph(root, max(4, min(400, max_nodes)), modified_files(root))
-        payload.update(usage=usage(root), repo=repo["name"], display=repo["display"])
+        payload.update(repo=repo["name"], display=repo["display"])
         return self._json(payload)
 
     def _pack(self, query):

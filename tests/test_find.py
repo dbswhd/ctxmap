@@ -193,6 +193,22 @@ def test_find_without_matches_is_empty(find_ctx):
     assert payload["sections"] == []
 
 
+def test_git_backend_reads_colon_and_unicode_in_paths(repo):
+    filename = "service:12:한글.txt"
+    write(repo, filename, "other\nunique_git_match\n")
+    _git(repo, "add", "--", filename)
+    found = find.search(repo, "unique_git_match", backend="git")
+    assert [(hit.path, hit.line, hit.text) for hit in found.hits] == [(filename, 2, "unique_git_match")]
+
+
+def test_find_builds_raw_matches_only_when_requested(find_ctx):
+    repo, conn, check = find_ctx
+    payload = _payload(repo, conn, check, "normalize", backend="python", include_matches=False)
+    assert payload["hits"] and "matches" not in payload
+    result = cli._find_text(str(repo), "normalize", 1800, 3, 3, False, "python", include_matches=True)
+    assert result["matches"] and result["hits"] == len(result["matches"])
+
+
 def test_cli_find_prints_and_sets_exit_code(find_ctx, capsys):
     repo, _, _ = find_ctx
     assert cli.main(["find", "normalize", "--root", str(repo), "--backend", "python"]) == 0

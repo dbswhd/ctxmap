@@ -60,7 +60,12 @@ def pick_definition(cands: list[dict], src_file: str = "", src_qual: str = "", m
     same = [c for c in cands if c["file"] == src_file]
     if same:
         owner = src_qual.rpartition(".")[0]
-        return next((c for c in same if owner and c["qualname"].rpartition(".")[0] == owner), same[0])
+        own = next((c for c in same if owner and c["qualname"].rpartition(".")[0] == owner), None)
+        if own is not None:
+            return own
+        if member and len({c["qualname"].rpartition(".")[0] for c in same}) > 1:
+            return None
+        return same[0]
     pool = cands
     if src_file:
         fam = family(src_file)
@@ -70,7 +75,7 @@ def pick_definition(cands: list[dict], src_file: str = "", src_qual: str = "", m
     top = [c for c in pool if "." not in c["qualname"]]
     if top:
         return top[0]
-    if len({c["qualname"].rpartition(".")[0] for c in pool}) > 1:
+    if len({(c["file"], c["qualname"].rpartition(".")[0]) for c in pool}) > 1:
         return None
     return pool[0] if pool else None
 

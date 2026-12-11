@@ -44,66 +44,84 @@ def tokenizer_name() -> str:
     return "tiktoken:cl100k_base" if _encoding() is not None else "heuristic(words+punct, x1.05)"
 
 
-def _truncate(text: str, room_tokens: int) -> str:
-    """Cut text down to roughly `room_tokens`, preferring a line boundary."""
-    if room_tokens <= 0:
-        return ""
-    # start from an average characters-per-token ratio measured on this text
-    ratio = max(2.0, min(6.0, len(text) / max(1, count_tokens(text))))
-    chars = int(room_tokens * ratio)
-    if len(text) <= chars:
-        return text
-    cut = text[:chars]
-    nl = cut.rfind("\n")
-    if nl > chars * 0.4:
-        cut = cut[:nl]
-    return cut + "\n  … (cut to fit budget; raise --budget or narrow --max-callers)"
+def _truncate(text: str, accepts) -> str:
+    """Return a fitting prefix, preferably ending at a complete line."""
+    low, high = 0, len(text)
+    while low < high:
+        mid = (low + high + 1) // 2
+        if accepts(text[:mid]):
+            low = mid
+        else:
+            high = mid - 1
+    cut = text[:low]
+    stripped = cut.rstrip()
+    if accepts(stripped):
+        cut = stripped
+    newline = cut.rfind("\n")
+    return cut[:newline] if newline > len(cut) * 0.65 and accepts(cut[:newline]) else cut
 
 
-def fit(payload: dict, budget: int, must_keep: int | None = None) -> dict:
-    """Render a payload within `budget` tokens.
-
-    Sections are ordered by priority. The first `must_keep` section(s) are
-    truncated rather than dropped; after the first section that does not fit,
-    everything below it is dropped too - so the cut is a clean step down the
-    ladder (source > depth-1 neighbours > tests > history > depth-2).
-    """
+def fit(payload: dict, budget: int, must_keep: int | None = None, *, details: bool = False) -> dict:
+    """Render ordered sections, keeping the final text within the token budget."""
+    budget = max(0, budget)
     if must_keep is None:
         must_keep = payload.get("must_keep", 1)
-    header = f"{payload['title']}\n{payload['subtitle']}\n"
-    used = count_tokens(header)
-    kept: list[str] = []
-    trimmed: list[str] = []
-    stopped = False
-    for i, (name, text) in enumerate(payload["sections"]):
-        text = text.strip("\n")
-        if not text:
-            continue
-        if stopped:
-            trimmed.append(name)
-            continue
-        cost = count_tokens(text) + 1
-        if used + cost <= budget:
-            kept.append(text)
-            used += cost
-        elif i < must_keep:
-            room = max(0, budget - used - 4)
-            cut = _truncate(text, room)
-            kept.append(cut)
-            used += count_tokens(cut)
-            trimmed.append(f"{name}(truncated)")
-        else:
-            trimmed.append(name)
-            stopped = True
+    sections = [(i, name, text.strip("\n")) for i, (name, text) in enumerate(payload["sections"])
+                if text.strip("\n")]
+    title = payload["title"]
+    header = f"{title}\n{payload['subtitle']}".strip("\n")
+    header_budget = budget // 2 if sections and sections[0][0] < must_keep else budget
+    if count_tokens(header) > header_budget:
+        header = title if count_tokens(title) <= header_budget else _truncate(
+            title, lambda text: count_tokens(text) <= header_budget,
+        )
 
-    tail = f"\n[tokens ~{used:,} / {budget:,} · {tokenizer_name()}]"
-    if trimmed:
-        tail += " trimmed: " + ", ".join(trimmed)
-    footer = payload.get("footer", "")
-    chunks = [header.strip("\n")]
-    if kept:
-        chunks.append("\n\n".join(kept))
-    if footer.strip():
-        chunks.append(footer.strip("\n"))
-    text = "\n\n".join(chunks) + "\n" + tail + "\n"
-    return {"text": text, "tokens": used, "budget": budget, "trimmed": trimmed, "sections": len(kept)}
+    def append(left: str, right: str) -> str:
+        return f"{left}\n\n{right}" if left and right else left or right
+
+    footer = payload.get("footer", "").strip("\n")
+    text = header
+    kept = 0
+    trimmed = []
+    section_details = []
+    stopped = False
+    for i, name, source in sections:
+        def accepts(part: str) -> bool:
+            return count_tokens(append(text, part)) <= budget
+
+        part = ""
+        if not stopped:
+            if accepts(source):
+                part = source
+            elif i < must_keep:
+                part = _truncate(source, accepts)
+            else:
+                stopped = True
+        if part:
+            text = append(text, part)
+            kept += 1
+        truncated = bool(part) and part != source
+        if part != source:
+            trimmed.append(f"{name}(truncated)" if truncated else name)
+        if details:
+            section_details.append({"name": name, "text": part, "tokens": count_tokens(part or source),
+                                    "kept": bool(part), "truncated": truncated})
+
+    with_footer = append(text, footer)
+    if count_tokens(with_footer) <= budget:
+        text = with_footer
+    tokens = count_tokens(text)
+    suffix = " trimmed: " + ", ".join(trimmed) if trimmed else ""
+    if text:
+        for note in dict.fromkeys((suffix, "")):
+            label = f" / {budget:,} · {tokenizer_name()}]{note}"
+            guess = count_tokens(append(text, f"[tokens ~{tokens:,}{label}"))
+            candidate = append(text, f"[tokens ~{guess:,}{label}")
+            size = count_tokens(candidate)
+            if size <= budget:
+                text, tokens = candidate, size
+                break
+    out = {"text": text, "tokens": tokens, "budget": budget, "trimmed": trimmed, "sections": kept}
+    if details:
+        out["section_details"] = section_details
+    return out

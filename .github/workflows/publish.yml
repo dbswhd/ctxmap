@@ -30,6 +30,19 @@ jobs:
       - name: Build sdist and wheel
         run: python -m build
 
+      - name: Smoke test installed archives
+        run: |
+          for archive in dist/*.whl dist/*.tar.gz; do
+            smoke_dir=$(mktemp -d)
+            python -m venv --system-site-packages "$smoke_dir/venv"
+            "$smoke_dir/venv/bin/python" -m pip install --force-reinstall --no-deps "$archive"
+            (
+              cd "$smoke_dir"
+              "$smoke_dir/venv/bin/ctxmap" index
+              "$smoke_dir/venv/bin/python" -c 'from ctxmap.ui import render_page; assert b"ctxmap.js" in render_page()'
+            )
+          done
+
       - name: Show what will be uploaded
         run: ls -l dist/
 

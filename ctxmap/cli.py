@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import argparse
 import json
-import shutil
 import sqlite3
 import sys
+import tempfile
 import time
+from contextlib import closing
 from pathlib import Path
 
 from . import find, handoff, hooks, query, render, store, usage
@@ -14,16 +15,39 @@ from . import find, handoff, hooks, query, render, store, usage
 
 def _open(root: str, full: bool = False):
     root_path = Path(root).resolve()
-    conn = store.connect(root_path)
     try:
-        check = store.update(root_path, conn, full=full)
-    except sqlite3.DatabaseError as exc:  # corrupt cache -> rebuild once
-        print(f"[ctxmap] index unusable ({exc}); rebuilding from scratch", file=sys.stderr)
+        return _update_index(root_path, full)
+    except sqlite3.DatabaseError as exc:
+        if not store.is_corrupt(exc):
+            raise
+
+    db = store.db_path(root_path)
+    # Only recovery contenders need this lock. Retry in case one already rebuilt.
+    with closing(sqlite3.connect(db.with_suffix(".recovery"), timeout=30)) as lock:
+        lock.execute("BEGIN IMMEDIATE")
+        try:
+            return _update_index(root_path, full)
+        except sqlite3.DatabaseError as exc:
+            if not store.is_corrupt(exc):
+                raise
+            if any(db.with_name(db.name + suffix).exists() for suffix in ("-journal", "-wal", "-shm")):
+                raise sqlite3.DatabaseError("cannot safely replace a corrupt index with SQLite sidecars") from exc
+            print(f"[ctxmap] index unusable ({exc}); rebuilding from scratch", file=sys.stderr)
+        with tempfile.TemporaryDirectory(dir=db.parent) as temp:
+            replacement = Path(temp) / db.name
+            with closing(store.connect(root_path, path=replacement)) as conn:
+                check = store.update(root_path, conn, full=True)
+            replacement.replace(db)
+        return root_path, store.connect(root_path), check
+
+
+def _update_index(root: Path, full: bool):
+    conn = store.connect(root)
+    try:
+        return root, conn, store.update(root, conn, full=full)
+    except BaseException:
         conn.close()
-        shutil.rmtree(store.db_path(root_path).parent, ignore_errors=True)
-        conn = store.connect(root_path)
-        check = store.update(root_path, conn, full=True)
-    return root_path, conn, check
+        raise
 
 
 def _map_text(root: str, budget: int, full: bool = False, source: str = "cli") -> dict:
@@ -73,18 +97,21 @@ def cmd_focus(args) -> int:
 
 
 def _find_text(root: str, pattern: str, budget: int, max_symbols: int, max_callers: int,
-               ignore_case: bool, backend: str, full: bool = False, source: str = "cli") -> dict:
+               ignore_case: bool, backend: str, full: bool = False, source: str = "cli",
+               *, include_matches: bool = False) -> dict:
     t0 = time.perf_counter()
     root_path, conn, check = _open(root, full)
     payload = find.find_payload(
         root_path, conn, check, pattern,
         max_symbols=max_symbols, max_callers=max_callers,
-        ignore_case=ignore_case, backend=backend, budget=budget,
+        ignore_case=ignore_case, backend=backend, budget=budget, include_matches=include_matches,
     )
     out = render.fit(payload, budget, must_keep=1)
     out["check"] = check
-    for key in ("pattern", "hits", "groups", "files", "backend", "search_ms", "scanned", "matches"):
+    for key in ("pattern", "hits", "groups", "files", "backend", "search_ms", "scanned"):
         out[key] = payload.get(key)
+    if include_matches:
+        out["matches"] = payload["matches"]
     conn.close()
     usage.record(root_path, "find", target=pattern, tokens=out["tokens"],
                  ms=(time.perf_counter() - t0) * 1000.0, source=source)
@@ -95,7 +122,7 @@ def cmd_find(args) -> int:
     try:
         res = _find_text(
             args.root, args.pattern, args.budget, args.max_symbols, args.max_callers,
-            args.ignore_case, args.backend, args.full,
+            args.ignore_case, args.backend, args.full, include_matches=args.json,
         )
     except (RuntimeError, ValueError) as exc:
         print(f"ctxmap find: {exc}", file=sys.stderr)

@@ -18,6 +18,8 @@ import shutil
 import sqlite3
 import subprocess
 import time
+from bisect import bisect_left, bisect_right
+from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -136,28 +138,27 @@ def _parse_rg_json(text: str, root: Path) -> tuple[list[Hit], int]:
     return hits, files
 
 
-_LINE_RX = re.compile(r"^(?P<path>.*?):(?P<line>\d+):(?P<text>.*)$")
+_GIT_MATCH = re.compile(rb"([^\x00]+)\x00([0-9]+)\x00([^\n]*)\n")
 
 
 def _git_search(root: Path, pattern: str, ignore_case: bool) -> Search | None:
     # -E: extended regex, the same dialect rg reads, so "normalize\\(text\\)" matches the
     # call rather than becoming a BRE group ("normalizetext").
-    cmd = ["git", "-C", str(root), "grep", "-n", "-I", "-E", "--no-color"]
+    cmd = ["git", "-C", str(root), "grep", "-z", "-n", "-I", "-E", "--no-color", "--no-column", "--no-heading"]
     if ignore_case:
         cmd.append("-i")
     cmd.extend(["-e", pattern])
     t0 = time.perf_counter()
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        proc = subprocess.run(cmd, capture_output=True, timeout=60)
     except (OSError, subprocess.SubprocessError):
         return None
     if proc.returncode not in (0, 1):  # 1 = no match, everything else = not a work tree
         return None
-    hits: list[Hit] = []
-    for line in proc.stdout.splitlines():
-        m = _LINE_RX.match(line)
-        if m:
-            hits.append(Hit(m.group("path"), int(m.group("line")), m.group("text")))
+    hits = [
+        Hit(path.decode("utf-8", "replace"), int(line), text.decode("utf-8", "replace").removesuffix("\r"))
+        for path, line, text in _GIT_MATCH.findall(proc.stdout)
+    ]
     files = len({h.path for h in hits})
     return Search(hits, "git-grep", files, (time.perf_counter() - t0) * 1000.0)
 
@@ -173,7 +174,7 @@ def _python_search(root: Path, pattern: str, ignore_case: bool) -> Search:
     for rel in store.tracked_files(root):
         path = root / rel
         try:
-            if path.stat().st_size > 4_000_000:
+            if store.source_stat(root, rel).st_size > 4_000_000:
                 continue
             data = path.read_bytes()
         except OSError:
@@ -211,19 +212,31 @@ def search(root: str | Path, pattern: str, *, ignore_case: bool = False, backend
 # --------------------------------------------------------------------------- #
 # hits -> symbol groups
 # --------------------------------------------------------------------------- #
-def _innermost(conn: sqlite3.Connection, path: str, line: int) -> dict | None:
-    row = conn.execute(
-        "SELECT * FROM symbols WHERE file=? AND start_line<=? AND end_line>=?"
-        " AND kind<>'module' ORDER BY (end_line-start_line) ASC, start_line DESC LIMIT 1",
-        (path, line, line),
-    ).fetchone()
-    return query._row(row) if row is not None else None
+def _symbols_at_hits(conn: sqlite3.Connection, hits: list[Hit]) -> dict:
+    lines_by_file = defaultdict(set)
+    for hit in hits:
+        lines_by_file[hit.path].add(hit.line)
+    result = {}
+    for path, lines in lines_by_file.items():
+        ordered = sorted(lines)
+        for row in conn.execute(
+            "SELECT * FROM symbols WHERE file=? AND kind<>'module'"
+            " ORDER BY (end_line-start_line), start_line DESC, id", (path,),
+        ):
+            start = bisect_left(ordered, row["start_line"])
+            end = bisect_right(ordered, row["end_line"])
+            if start < end:
+                symbol = query._row(row)
+                for line in ordered[start:end]:
+                    result.setdefault((path, line), symbol)
+    return result
 
 
 def group_hits(conn: sqlite3.Connection, found: Search, pattern: str = "") -> list[Group]:
     groups: dict[tuple, Group] = {}
+    symbols = _symbols_at_hits(conn, found.hits)
     for hit in found.hits:
-        symbol = _innermost(conn, hit.path, hit.line)
+        symbol = symbols.get((hit.path, hit.line))
         key = ("symbol", symbol["id"]) if symbol else ("file", hit.path)
         group = groups.get(key)
         if group is None:
@@ -491,6 +504,7 @@ def _pattern_tests_block(groups: list[Group], skip: Group, limit: int = 4) -> st
 # --------------------------------------------------------------------------- #
 # payload
 # --------------------------------------------------------------------------- #
+@query.request_cache()
 def find_payload(
     root: str | Path,
     conn: sqlite3.Connection,
@@ -504,6 +518,7 @@ def find_payload(
     backend: str = "auto",
     found: Search | None = None,
     budget: int | None = None,
+    include_matches: bool = True,
 ) -> dict:
     root = Path(root).resolve()
     found = found or search(root, pattern, ignore_case=ignore_case, backend=backend)
@@ -521,11 +536,12 @@ def find_payload(
         "backend": found.backend,
         "search_ms": round(found.ms, 1),
         "scanned": found.files,
-        "matches": [
+    }
+    if include_matches:
+        meta["matches"] = [
             {"path": g.path, "line": h.line, "symbol": g.label, "text": h.text}
             for g in groups for h in g.hits
-        ],
-    }
+        ]
     sections: list[tuple[str, str]] = []
     for index, group in enumerate(groups[:max_symbols]):
         sections.append((f"source:{group.label}", _source_block(root, group)))

@@ -18,7 +18,8 @@
     sim: { alpha: 0, running: false }, drag: null, notice: "",
     size: { w: 0, h: 0, dpr: 1 },
   };
-  const packs = new Map();  // `${repo}\0${target}` -> /api/pack 응답
+  let graphRequest = 0;
+  let packRequest = 0;
 
   let color = null;
   const fmt = (n) => Number(n || 0).toLocaleString("ko-KR");
@@ -59,7 +60,10 @@
   }
 
   async function load(name) {
+    const request = ++graphRequest;
+    ++packRequest;
     state.repo = name;
+    showEmpty("불러오는 중…");
     try { localStorage.setItem("ctxmap.ui.repo", name); } catch (_) { /* 저장 못 해도 그냥 연다 */ }
     const select = $("#repo");
     if (select.value !== name) select.value = name;
@@ -67,10 +71,10 @@
     try {
       data = await getJSON(`/api/graph?repo=${encodeURIComponent(name)}`);
     } catch (err) {
-      if (state.repo !== name) return;  // 레포를 바꾼 뒤 도착한 이전 응답은 버린다
+      if (request !== graphRequest) return;
       return showEmpty(`그래프를 못 읽었습니다 (${esc(err.message)}).`);
     }
-    if (state.repo !== name) return;  // 빠르게 레포를 바꾸면 늦은 응답이 새 화면을 덮어쓰지 않게
+    if (request !== graphRequest) return;
     state.data = data;
     if (!data.available) {
       const missing = data.reason === "missing";
@@ -90,6 +94,10 @@
   function showEmpty(html, notice = "") {
     state.data = null;
     state.selected = null;
+    state.hovered = null;
+    state.matches.clear();
+    state.drag = null;
+    canvas.classList.remove("dragging");
     state.notice = notice;
     state.nodes = [];
     state.links = [];
@@ -417,21 +425,21 @@
   }
 
   async function showPack() {
+    if (!state.data) return;
+    const request = ++packRequest;
     const node = state.selected;
     // 모듈 노드는 그 파일의 팩, 심볼 노드는 그 심볼의 팩, 고른 것이 없으면 레포 지도
     const target = !node ? "" : node.kind === "module" ? node.file : node.name;
-    const key = `${state.repo}\u0000${target}`;
-    let pack = packs.get(key);
-    if (!pack) {
-      try {
-        pack = await getJSON(`/api/pack?repo=${encodeURIComponent(state.repo)}&target=${encodeURIComponent(target)}`);
-      } catch (err) {
-        pack = { available: false };
-      }
-      packs.set(key, pack);
+    const panel = $("#pack");
+    panel.innerHTML = '<p class="empty">불러오는 중…</p>';
+    let pack;
+    try {
+      pack = await getJSON(`/api/pack?repo=${encodeURIComponent(state.repo)}&target=${encodeURIComponent(target)}`);
+    } catch (err) {
+      pack = { available: false };
     }
-    if (state.selected !== node || !state.data) return;  // 그사이 다른 것을 골랐다
-    $("#pack").innerHTML = renderPack(pack, node);
+    if (request !== packRequest) return;
+    panel.innerHTML = renderPack(pack, node);
   }
 
   function renderPack(pack, node) {

@@ -1,11 +1,14 @@
 """`ctxmap ui`: read-only HTTP viewer over `.ctxmap/index.db`."""
 import json
 import re
+import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
 import urllib.error
 import urllib.request
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -61,6 +64,7 @@ def test_graph_returns_nodes_links_and_stats(server):
     assert {"parse", "normalize"} <= names
     assert data["stats"]["symbols"] > 0
     assert data["stats"]["nodes"] == len(data["nodes"])
+    assert "usage" not in data
     # 노드마다 인스펙터가 쓸 이웃 목록이 붙는다
     parse = next(n for n in data["nodes"] if n["name"] == "parse")
     assert [c["name"] for c in parse["callers"]] and "file" in parse["callers"][0]
@@ -92,6 +96,20 @@ def test_pack_drops_sections_past_the_budget(indexed, monkeypatch):
     kept = [s["kept"] for s in f["sections"]]
     assert kept[0] and False in kept, "a tiny budget keeps the source and cuts the rest"
     assert kept == sorted(kept, reverse=True), "once a section is cut, everything below it is cut too"
+    assert all(s["text"] in f["text"] if s["kept"] else not s["text"] for s in f["sections"])
+
+
+def test_pack_only_exposes_the_rendered_part_of_truncated_source(indexed, monkeypatch):
+    repo, conn, _ = indexed
+    body = "    total += 12345\n" * 80
+    (repo / "long.py").write_text("def long_fn():\n    total = 0\n" + body + "    return total\n")
+    store.update(repo, conn)
+    monkeypatch.setattr(ui, "FOCUS_BUDGET", 100)
+    pack = ui.pack(repo, "long_fn")
+    source = pack["sections"][0]
+    assert source["truncated"] and source["kept"]
+    assert source["text"] in pack["text"] and body not in source["text"]
+    assert pack["tokens"] <= pack["budget"]
 
 
 def test_viewer_never_writes_to_the_index(server):
@@ -213,6 +231,55 @@ def node(data: dict, name: str, file: str | None = None) -> dict:
     return next(n for n in data["nodes"] if n["name"] == name and (file is None or n["file"] == file))
 
 
+def test_graph_uses_the_confirmed_alias_destination(tmp_path):
+    root = build_repo(tmp_path / "aliases", {
+        "shop.py": "def total(): return 1\n",
+        "other.py": "def total(): return 2\n",
+        "client.py": ("from shop import total as charge\n"
+                      "from absent import total as missing\n"
+                      "def checkout(): return charge() + missing()\n"),
+    })
+    data = ui.graph(root)
+    links = [(data["nodes"][edge["source"]]["name"], data["nodes"][edge["target"]]["file"])
+             for edge in data["links"] if edge["kind"] == "calls"]
+    assert links == [("checkout", "shop.py")]
+    assert [row["name"] for row in node(data, "total", "shop.py")["callers"]] == ["checkout"]
+    assert node(data, "total", "other.py")["callers"] == []
+    assert [row["file"] for row in node(data, "checkout")["downstream"]] == ["shop.py"]
+
+
+def test_graph_reads_one_snapshot(indexed, monkeypatch):
+    root, conn, check = indexed
+    conn.close()
+    with closing(sqlite3.connect(ui.db_path(root))) as writer:
+        writer.execute("PRAGMA journal_mode=WAL")
+        counts = ui._counts
+
+        def update_before_counts(reader):
+            with writer:
+                writer.execute("UPDATE meta SET value='999' WHERE key='count.symbols'")
+            return counts(reader)
+
+        monkeypatch.setattr(ui, "_counts", update_before_counts)
+        assert ui.graph(root)["stats"]["symbols"] == check["symbols"]
+        assert ui.graph(root)["stats"]["symbols"] == 999
+
+
+def test_modified_files_preserve_git_paths(tmp_path, monkeypatch):
+    tracked = "app/한 글.py"
+    untracked = "새 디렉터리/공백.py"
+    renamed = "app/이름 -> 바꿈.py"
+    root = build_repo(tmp_path / "changes", {tracked: "x = 1\n", "before.py": "x = 1\n"})
+    write(root, tracked, "x = 2\n")
+    write(root, untracked, "x = 1\n")
+    subprocess.run(["git", "-C", str(root), "mv", "before.py", renamed], check=True)
+    monkeypatch.delenv("GIT_OPTIONAL_LOCKS", raising=False)
+    index = root / ".git" / "index"
+    mtime = index.stat().st_mtime_ns
+    assert ui.modified_files(root) == {tracked, untracked, renamed}
+    assert index.stat().st_mtime_ns == mtime
+
+
 def test_edges_do_not_cross_language_families(tmp_path):
     """`get` in Python must not turn into `get` from a JS file (and the reverse)."""
     root = build_repo(tmp_path / "mixed", {
@@ -252,11 +319,68 @@ def test_neighbour_lists_count_each_symbol_once(tmp_path):
         i for i, n in enumerate(data["nodes"]) if n["id"] == caller_i)) == 3
 
 
-def test_viewer_drops_late_responses_after_a_repo_switch():
-    """A slow `/api/graph` for repo A must not paint over repo B (fetch race)."""
-    js = (ui.STATIC_DIR / "ctxmap.js").read_text(encoding="utf-8")
-    load = js[js.index("async function load(name)"): js.index("function showEmpty")]
-    guard = "if (state.repo !== name) return;"
-    assert load.count(guard) == 2, "one guard after the await, one on the error path"
-    assert load.index("await getJSON") < load.index(guard)
-    assert load.index(guard) < load.index("state.data = data")
+def test_viewer_drops_late_graph_and_pack_responses():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is required to execute viewer JavaScript")
+    subprocess.run([node, "-", str(ui.STATIC_DIR / "ctxmap.js")], check=True, input=r"""
+const assert = require("node:assert/strict");
+const vm = require("node:vm");
+const noop = () => {};
+const elements = {};
+const requests = [];
+const sandbox = {
+  document: {
+    querySelector: (id) => elements[id] ??= {
+      addEventListener: noop, classList: {remove: noop},
+      getContext: () => ({setTransform: noop, clearRect: noop}),
+    },
+    addEventListener: noop,
+  },
+  window: {matchMedia: () => ({addEventListener: noop})},
+  getComputedStyle: () => ({getPropertyValue: () => ""}),
+  ResizeObserver: class { observe() {} },
+  fetch: (url) => new Promise((resolve, reject) => requests.push({
+    url, reject, finish: (data) => resolve({ok: true, json: async () => data}),
+  })),
+};
+const js = require("node:fs").readFileSync(process.argv[2], "utf8");
+vm.runInNewContext(js.replace("  init();", "  globalThis.viewer = {load, state, selectNode};"), sandbox);
+const {load, state, selectNode} = sandbox.viewer;
+const graph = (repo) => ({available: true, nodes: [], links: [], repo});
+const finishPack = (index, marker) => requests[index].finish({
+  available: true, cmd: "map", budget: 100, sections: [{kept: true, tokens: 1, text: marker}],
+});
+const flush = () => new Promise(setImmediate);
+(async () => {
+  const first = load("A"), other = load("B"), latest = load("A");
+  requests[2].finish(graph("latest graph"));
+  await latest;
+  requests[0].finish(graph("stale graph"));
+  requests[1].reject(new Error("late failure"));
+  await Promise.all([first, other]);
+  assert.equal(state.data.repo, "latest graph");
+
+  const next = load("B");
+  requests[4].finish(graph("second repo"));
+  await next;
+  finishPack(5, "current map");
+  await flush();
+  finishPack(3, "stale map");
+  await flush();
+  assert.match(elements["#pack"].innerHTML, /current map/);
+  assert.doesNotMatch(elements["#pack"].innerHTML, /stale map/);
+
+  const symbol = {name: "total"};
+  selectNode(symbol);
+  selectNode(null);
+  selectNode(symbol);
+  assert.match(requests[8].url, /repo=B&target=total$/);
+  finishPack(8, "current focus");
+  await flush();
+  finishPack(6, "stale focus");
+  requests[7].reject(new Error("late map failure"));
+  await flush();
+  assert.match(elements["#pack"].innerHTML, /current focus/);
+})();
+""", text=True, timeout=10)
