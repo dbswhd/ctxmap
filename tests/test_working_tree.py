@@ -1,0 +1,123 @@
+"""`map` surfaces the files under edit (`git status`) and prefers their hubs."""
+import subprocess
+
+from conftest import _git, write
+
+from ctxmap import query, render, store
+
+
+def _status(repo):
+    return subprocess.run(
+        ["git", "-C", str(repo), "status", "--porcelain"], capture_output=True, text=True
+    ).stdout
+
+
+def _section_names(payload):
+    return [name for name, _ in payload["sections"]]
+
+
+def test_clean_tree_has_no_working_tree_section(indexed):
+    repo, conn, check = indexed
+    payload = query.map_payload(repo, conn, check, check)
+    assert "working tree" not in _section_names(payload)
+    assert payload["working"]["files"] == 0
+
+
+def test_map_lists_modified_and_untracked_files_first(indexed):
+    repo, conn, check = indexed
+    write(repo, "app/core.py", '''"""core helpers (edited)."""
+
+
+def parse(text):
+    return normalize(text)
+
+
+def normalize(text):
+    return " ".join(text.split()).lower()
+
+
+def main(argv=None):
+    return parse(" x ")
+''')
+    write(repo, "app/fresh.py", "def fresh_symbol():\n    return 1\n")
+    store.update(repo, conn)
+    assert "M app/core.py" in _status(repo).replace("  ", " ")
+    assert "?? app/fresh.py" in _status(repo)
+
+    payload = query.map_payload(repo, conn, check, check)
+    names = _section_names(payload)
+    assert names[0] == "working tree"  # first, so a short budget still keeps it
+
+    text = render.fit(payload, 1200)["text"]
+    assert "## Working tree (" in text
+    assert "M  app/core.py" in text
+    assert "?? app/fresh.py" in text
+    assert "untracked" in text
+    assert "3 symbols" in text  # the edited file's symbol count comes from the index
+    assert payload["working"]["files"] == 2
+    assert payload["working"]["insertions"] >= 1
+
+
+def test_working_tree_survives_a_tight_budget(indexed):
+    repo, conn, check = indexed
+    write(repo, "app/core.py", "def parse(text):\n    return text\n")
+    store.update(repo, conn)
+    payload = query.map_payload(repo, conn, check, check)
+    tight = render.fit(payload, 90)
+    assert "## Working tree" in tight["text"]
+    assert "app/core.py" in tight["text"]
+
+
+def test_staged_change_is_reported_as_added(indexed):
+    repo, conn, check = indexed
+    write(repo, "app/staged.py", "def staged_symbol():\n    return 1\n")
+    _git(repo, "add", "app/staged.py")
+    store.update(repo, conn)
+    payload = query.map_payload(repo, conn, check, check)
+    text = render.fit(payload, 1200)["text"]
+    assert "A  app/staged.py" in text
+
+
+def test_deleted_file_is_marked_not_indexed(indexed):
+    repo, conn, check = indexed
+    (repo / "app/other.py").unlink()
+    store.update(repo, conn)
+    payload = query.map_payload(repo, conn, check, check)
+    text = render.fit(payload, 1200)["text"]
+    assert "D  app/other.py" in text
+
+
+def test_hub_definitions_in_working_files_rank_first(tmp_path):
+    root = tmp_path / "boost"
+    root.mkdir()
+    _git(root, "init", "-q")
+    write(root, "lib/__init__.py", "")
+    write(root, "lib/alpha.py", "def alpha(x):\n    return x\n")
+    write(root, "lib/beta.py", "def beta(x):\n    return x\n")
+    for i in (1, 2):
+        write(root, f"callers/a{i}.py", f"from lib.alpha import alpha\n\n\ndef run_a{i}():\n    return alpha({i})\n")
+    for i in (1, 2, 3):
+        write(root, f"callers/b{i}.py", f"from lib.beta import beta\n\n\ndef run_b{i}():\n    return beta({i})\n")
+    _git(root, "add", "-A")
+    _git(root, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init")
+
+    conn = store.connect(root)
+    check = store.update(root, conn)
+    plain = query.hubs(conn, working=frozenset())
+    assert [h["name"] for h in plain][:2] == ["beta", "alpha"]  # more callers wins
+
+    boosted = query.hubs(conn, working={"lib/alpha.py"})
+    assert boosted[0]["name"] == "alpha"
+    assert boosted[0]["working"] is True
+    assert plain[0]["working"] is False
+
+    # leave alpha.py dirty so the map has a working-tree section to tag
+    write(root, "lib/alpha.py", "def alpha(x):\n    return x + 1\n")
+    store.update(root, conn)
+
+    payload = query.map_payload(root, conn, check, check)
+    text = render.fit(payload, 1200)["text"]
+    assert "## Working tree" in text and "lib/alpha.py" in text
+    assert "## Hubs" in text
+    assert "editing" in text  # the hub in the edited file is tagged
+    conn.close()

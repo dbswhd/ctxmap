@@ -1,0 +1,22 @@
+# ctxmap map · tiny-service · 14 files · 26 symbols · 70 edges
+root /tmp/ctxmap-demo/tiny-service · HEAD f4394ec feat: report formatting
+
+## Entry points
+  tiny_service/cli.py:6                          def main(argv=None)
+
+## Hubs (most called, name-level)
+  get                        tiny_service/store.py:12  ← 2 files · 2 calls
+
+## Modules
+  tiny_service             9 files   17 symbols     39 edges
+  tests                    5 files    9 symbols     31 edges
+
+## Recent commits
+  f4394ec 2026-12-11 feat: report formatting
+      tests/test_formatting.py, tests/test_store.py
+  e67d720 2026-12-11 init: tiny key=value service
+      README.md, tests/test_app.py, tests/test_pairs.py …
+
+[index] incremental check 24.4ms · changed 14 · parse 19.3ms
+
+[tokens ~188 / 1,200 · tiktoken:cl100k_base]

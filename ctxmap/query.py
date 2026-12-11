@@ -1,0 +1,923 @@
+"""Query layer: turn the index into the two payloads `map` and `focus` render.
+
+A payload is `{title, sections: [(name, text)], ...meta}`.  Sections are ordered
+by priority (most valuable first); `render.fit` drops from the end until the
+token budget is met, so a tight budget keeps the source body, then depth-1
+neighbours, then tests, then depth-2 context.
+"""
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+from . import gitx, langs, store
+from .render import count_tokens
+
+MAX_SOURCE_LINES = 140
+SNIPPET_LINES = 12  # body head shown for a downstream definition when the budget has room
+_lines_cache: dict[tuple[str, str], list[str]] = {}
+
+
+def read_lines(root: str | Path, rel: str) -> list[str]:
+    key = (str(root), rel)
+    if key not in _lines_cache:
+        try:
+            _lines_cache[key] = (Path(root) / rel).read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            _lines_cache[key] = []
+    return _lines_cache[key]
+
+
+def numbered(lines: list[str], start: int, end: int, width: int = 5) -> str:
+    """1-based inclusive slice with line numbers (matches what an editor shows)."""
+    start = max(1, start)
+    end = min(len(lines), end)
+    if end < start:
+        return ""
+    return "\n".join(f"{i:>{width}}| {lines[i - 1]}" for i in range(start, end + 1))
+
+
+def body_snippet(root: str | Path, definition: dict, max_lines: int = SNIPPET_LINES) -> str:
+    """First `max_lines` lines of a definition, signature line included."""
+    if not definition:
+        return ""
+    lines = read_lines(root, definition["file"])
+    start = max(1, int(definition["start_line"]))
+    end = min(int(definition["end_line"]), start + max_lines - 1)
+    if end < start or not lines:
+        return ""
+    return numbered(lines, start, end)
+
+
+def budget_left(budget: int | None, title: str, subtitle: str, sections: list[tuple[str, str]],
+                reserve: int = 60) -> int | None:
+    """Tokens still free after `sections` are laid out; None when no budget was given.
+
+    Payload builders use this to decide whether a body snippet can ride along:
+    too big and the whole section would be dropped by `render.fit`, so a tight
+    budget keeps the cheap line-number form instead.
+    """
+    if not budget:
+        return None
+    used = count_tokens(title) + count_tokens(subtitle)
+    for _, text in sections:
+        used += count_tokens(text) + 1
+    return budget - used - reserve
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}" + ("s" if n != 1 else "")
+
+
+def _is_test_file(path: str) -> bool:
+    return langs.is_test_path(path)
+
+
+_import_cache: dict[tuple[str, int], dict[str, set[str]]] = {}
+
+
+def _imports(conn: sqlite3.Connection) -> dict[str, set[str]]:
+    """file -> the module names it imports (cached per index generation)."""
+    path = conn.execute("PRAGMA database_list").fetchone()[2]
+    key = (path, store.GENERATION)
+    if key not in _import_cache:
+        idx: dict[str, set[str]] = {}
+        for f, dst in conn.execute(
+            "SELECT s.file, e.dst_name FROM edges e JOIN symbols s ON s.id=e.src_id WHERE e.kind='imports'"
+        ):
+            idx.setdefault(f, set()).add(dst)
+        _import_cache.clear()
+        _import_cache[key] = idx
+    return _import_cache[key]
+
+
+def _import_related(conn: sqlite3.Connection, caller_file: str, target_file: str) -> bool:
+    """Heuristic: does `caller_file` import the module that defines the target?
+
+    Cuts the biggest source of name-level false positives (every `db.execute(...)`
+    looking like a call to a function named `execute`).
+    """
+    if caller_file == target_file:
+        return True
+    tq = langs.module_qual(target_file)
+    tl = tq.rsplit(".", 1)[-1]
+    for d in _imports(conn).get(caller_file, ()):
+        if d == tq or d.rsplit(".", 1)[-1] == tl or tq.startswith(d + ".") or d.startswith(tq + "."):
+            return True
+    return False
+
+
+def _support(conn: sqlite3.Connection, name: str, file: str) -> int:
+    """How many distinct files call `name` while also importing `file`'s module."""
+    return sum(
+        1 for r in conn.execute(
+            "SELECT DISTINCT s.file FROM edges e JOIN symbols s ON s.id=e.src_id"
+            " WHERE e.kind='calls' AND e.dst_name=?", (name,)
+        ) if r[0] != file and _import_related(conn, r[0], file)
+    )
+
+
+def _row(r) -> dict:
+    return {k: r[k] for k in r.keys()}
+
+
+# --------------------------------------------------------------------------- #
+# plumbing filter - a downstream body that is only a helper is noise
+# --------------------------------------------------------------------------- #
+UTIL_FILES = 5            # a name called from this many production files is a hub
+UTIL_CALLERS = 8          # ... or from this many production call sites
+UTIL_IMPOSTOR_RATIO = 2.0  # name-level callers per caller that actually imports the definition
+_PLUMBING_STEMS = {
+    "util", "utils", "helper", "helpers", "common", "commons", "shared", "misc",
+    "fsutil", "fileutil", "io", "paths", "config", "configs", "settings", "retry",
+    "constants", "types", "errors", "log", "logging", "decorators",
+}
+
+
+def plumbing_module(path: str) -> bool:
+    """Does `path` name a grab-bag module (`utils.py`, `fsutil.py`, `config.py`, ...)?
+
+    A module named after its role rather than a domain object exists to be
+    called from everywhere, so the body of what it defines rarely answers the
+    question a downstream section is asked.
+    """
+    stem = path.rsplit("/", 1)[-1].rsplit(".", 1)[0].lower()
+    return stem in _PLUMBING_STEMS or stem.endswith(("_util", "_utils", "_helpers", "_common", "_config"))
+
+
+_fanout_cache: dict[tuple, dict] = {}
+
+
+def call_fanout(conn: sqlite3.Connection, name: str, definition_file: str) -> dict:
+    """Production callers of `name`: name-level, and restricted to real importers.
+
+    The gap between the two counts is the impostor count. A name like
+    `read_text`, `resolve` or `strip` is also a method on `Path`/`str`/whatever,
+    so most name-level "callers" are not this definition at all - which is itself
+    the signal that the name is generic and the definition is plumbing, while
+    `parse` or `Node.walk` are called by the code that really imports them.
+    """
+    db = conn.execute("PRAGMA database_list").fetchone()[2]
+    key = (db, store.GENERATION, name, definition_file)
+    if key in _fanout_cache:
+        return _fanout_cache[key]
+    files: set[str] = set()
+    sites: set[int] = set()
+    related_sites: set[int] = set()
+    for src_id, file in conn.execute(
+        "SELECT DISTINCT e.src_id, s.file FROM edges e JOIN symbols s ON s.id = e.src_id"
+        " WHERE e.kind = 'calls' AND e.dst_name = ?",
+        (name,),
+    ):
+        if _is_test_file(file):
+            continue
+        files.add(file)
+        sites.add(src_id)
+        if _import_related(conn, file, definition_file):
+            related_sites.add(src_id)
+    fan = {
+        "files": len(files),
+        "callers": len(sites),
+        "related_callers": len(related_sites),
+    }
+    _fanout_cache[key] = fan
+    return fan
+
+
+def util_reason(conn: sqlite3.Connection, definition: dict) -> str | None:
+    """Why a downstream definition's body is plumbing, or None when it is the flow.
+
+    Two ways in, both cheap and both about being called, not about the code:
+
+    * a plumbing module (`utils.py`, `fsutil.py`, `config.py` ...) - the body of
+      `read_text` or `AppConfig.resolve` is the same helper whatever the query;
+    * a high-frequency hub (>= 5 production files or >= 8 call sites) whose name
+      is generic - most of those callers turn out to be a same-named method on
+      another type (`Path.read_text`, `Path.resolve`), so the name says nothing
+      about this flow. A distinctive function called from many files is left
+      alone: `parse` and `Node.walk` in a DOM module are the chain a `find` was
+      asked to follow.
+    """
+    if not definition:
+        return None
+    if plumbing_module(definition["file"]):
+        return "util module"
+    fan = call_fanout(conn, definition["name"], definition["file"])
+    if fan["files"] < UTIL_FILES and fan["callers"] < UTIL_CALLERS:
+        return None
+    related = fan["related_callers"]
+    if related and fan["callers"] / related < UTIL_IMPOSTOR_RATIO:
+        return None
+    return f"hub, {_plural(fan['files'], 'file')}"
+
+
+# --------------------------------------------------------------------------- #
+# map
+# --------------------------------------------------------------------------- #
+_ENTRY_NAMES = {"main", "cli", "app", "serve", "manage"}
+_ENTRY_STEMS = {"main", "cli", "app", "__main__", "manage", "server", "run"}
+WORKING_BOOST = 2.0  # hub weight added for a definition in a file `git status` reports
+
+
+def entry_points(conn: sqlite3.Connection, limit: int = 6) -> list[dict]:
+    guarded = {r[0][len("entry:"):] for r in conn.execute("SELECT key FROM meta WHERE key LIKE 'entry:%'")}
+    rows = [_row(r) for r in conn.execute(
+        "SELECT id, file, name, qualname, kind, start_line, end_line, sig FROM symbols WHERE kind<>'module'"
+    )] + [_row(r) for r in conn.execute(
+        "SELECT id, file, name, qualname, kind, start_line, end_line, sig FROM symbols WHERE kind='module'"
+    )]
+    scored: list[tuple[int, dict]] = []
+    for r in rows:
+        if _is_test_file(r["file"]):
+            continue
+        base = r["file"].rsplit("/", 1)[-1]
+        stem = base.rsplit(".", 1)[0]
+        score = 0
+        if r["kind"] == "module":
+            if base == "__main__.py":
+                score += 5
+            if r["file"] in guarded:
+                score += 3
+        elif r["kind"] == "function" and r["name"] in _ENTRY_NAMES:
+            if r["file"] in guarded:
+                score += 5
+            if stem in _ENTRY_STEMS:
+                score += 2
+            if "/" not in r["file"]:
+                score += 1
+        elif r["kind"] == "class" and stem in _ENTRY_STEMS and "/" not in r["file"]:
+            score += 1
+        if score:
+            scored.append((score, r))
+    scored.sort(key=lambda x: (-x[0], len(x[1]["file"]), x[1]["start_line"]))
+    seen: set[str] = set()
+    out = []
+    for _, r in scored:
+        if r["file"] in seen:
+            continue
+        seen.add(r["file"])
+        out.append(r)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def hubs(conn: sqlite3.Connection, limit: int = 6,
+         working: set[str] | frozenset[str] = frozenset()) -> list[dict]:
+    """Most cross-file-called symbols.
+
+    Noise control: test callers are ignored, callers must be in the same
+    language as the definition (kills `el.contains()` vs a Python `contains`),
+    and short generic names defined in many places (`get`, `all`, `set`) are
+    skipped when they score worse than a specific name.
+
+    `working` holds the files currently under edit (`git status`); a hub defined
+    there gets a weight boost so the area being worked on surfaces first.
+    """
+    tests = [r[0] for r in conn.execute("SELECT path FROM files") if _is_test_file(r[0])]
+    skip, params = "", []
+    if tests:
+        skip = " AND s.file NOT IN (%s)" % ",".join("?" * len(tests))
+        params = list(tests)
+    rows = [
+        _row(r) for r in conn.execute(
+            f"""
+            SELECT e.dst_name AS name,
+                   COUNT(DISTINCT e.src_id) AS callers,
+                   COUNT(*) AS refs,
+                   (SELECT s2.file FROM symbols s2
+                     WHERE s2.name = e.dst_name AND s2.kind <> 'module'
+                     ORDER BY length(s2.qualname), s2.file LIMIT 1) AS def_file,
+                   (SELECT s2.start_line FROM symbols s2
+                     WHERE s2.name = e.dst_name AND s2.kind <> 'module'
+                     ORDER BY length(s2.qualname), s2.file LIMIT 1) AS line,
+                   (SELECT COUNT(*) FROM symbols s3
+                     WHERE s3.name = e.dst_name AND s3.kind <> 'module') AS defs
+            FROM edges e JOIN symbols s ON s.id = e.src_id
+            WHERE e.kind IN ('calls', 'inherits'){skip}
+            GROUP BY e.dst_name
+            HAVING callers >= 2
+            ORDER BY COUNT(DISTINCT s.file) DESC, callers DESC, refs DESC
+            LIMIT 80
+            """,
+            params,
+        )
+        if r["def_file"]
+    ]
+    if not rows:
+        return []
+    names = [r["name"] for r in rows]
+    marks = ",".join("?" * len(names))
+    callers_by_name: dict[str, set[str]] = {}
+    for dst, file in conn.execute(
+        f"""
+        SELECT e.dst_name, s.file FROM edges e JOIN symbols s ON s.id = e.src_id
+        WHERE e.kind IN ('calls', 'inherits') AND e.dst_name IN ({marks}){skip}
+        """,
+        (*names, *params),
+    ):
+        callers_by_name.setdefault(dst, set()).add(file)
+
+    scored = []
+    for r in rows:
+        def_lang = langs.detect_lang(r["def_file"])
+        files = {
+            f for f in callers_by_name.get(r["name"], ())
+            if langs.detect_lang(f) == def_lang and _import_related(conn, f, r["def_file"])
+        }
+        if not files:
+            continue
+        specific = r["defs"] < 3 or len(r["name"]) > 7
+        scored.append({**r, "files": len(files), "specific": specific, "working": r["def_file"] in working})
+    scored.sort(key=lambda r: (
+        not r["specific"],
+        -(r["files"] + (WORKING_BOOST if r["working"] else 0)),
+        -r["callers"],
+        len(r["name"]),
+    ))
+    return scored[:limit]
+
+
+def modules(conn: sqlite3.Connection, limit: int = 7) -> list[dict]:
+    sym_by_file = {r[0]: r[1] for r in conn.execute(
+        "SELECT file, COUNT(*) FROM symbols WHERE kind <> 'module' GROUP BY file"
+    )}
+    edge_by_file = {r[0]: r[1] for r in conn.execute(
+        "SELECT s.file, COUNT(*) FROM edges e JOIN symbols s ON s.id = e.src_id GROUP BY s.file"
+    )}
+    groups: dict[str, dict] = {}
+    for (path,) in conn.execute("SELECT path FROM files"):
+        key = path.split("/", 1)[0] if "/" in path else "(root)"
+        if key not in groups:
+            groups[key] = {"name": key, "files": 0, "symbols": 0, "edges": 0}
+        g = groups[key]
+        g["files"] += 1
+        g["symbols"] += sym_by_file.get(path, 0)
+        g["edges"] += edge_by_file.get(path, 0)
+    return sorted(groups.values(), key=lambda g: (-g["symbols"], -g["files"]))[:limit]
+
+
+def map_payload(root: str | Path, conn: sqlite3.Connection, counts: dict, check: dict) -> dict:
+    root = Path(root).resolve()
+    name = root.name
+    h = gitx.head(root)
+    title = (
+        f"# ctxmap map · {name} · {counts['files']} files · {counts['symbols']} symbols · {counts['edges']} edges"
+    )
+    sub = f"root {root}" + (f" · HEAD {h[0]} {h[1]}" if h[0] else "")
+    sections: list[tuple[str, str]] = []
+
+    wt = gitx.working_tree(root)
+    wt_code = [f for f in wt["files"] if langs.detect_lang(f["path"])]
+    if wt_code:
+        sections.append(("working tree", _working_tree_section(conn, wt, wt_code)))
+
+    eps = entry_points(conn)
+    if eps:
+        out = []
+        for r in eps:
+            loc = f"{r['file']}:{r['start_line']}"
+            label = "module" if r["kind"] == "module" else r["sig"]
+            out.append(f"  {loc:<46} {label}")
+        sections.append(("entry points", "## Entry points\n" + "\n".join(out)))
+
+    hb = hubs(conn, working={f["path"] for f in wt_code if not f["deleted"]})
+    if hb:
+        out = []
+        for r in hb:
+            tag = f" ({r['defs']} defs)" if r["defs"] > 1 else ""
+            touched = " · editing" if r.get("working") else ""
+            out.append(
+                f"  {r['name']:<26} {r['def_file']}:{r['line']}  ← {_plural(r['files'], 'file')} · {r['callers']} calls{tag}{touched}"
+            )
+        sections.append(("hubs", "## Hubs (most called, name-level)\n" + "\n".join(out)))
+
+    md = modules(conn)
+    if md:
+        out = [
+            f"  {m['name']:<22} {m['files']:>3} file{' ' if m['files'] == 1 else 's'} "
+            f"{m['symbols']:>4} symbols  {m['edges']:>5} edges"
+            for m in md
+        ]
+        sections.append(("modules", "## Modules\n" + "\n".join(out)))
+
+    rc = gitx.recent_files(root, 5)
+    if rc:
+        out = []
+        for c in rc:
+            files = ", ".join(c["files"][:3]) + (" …" if c["n_files"] > 3 else "")
+            out.append(f"  {c['hash']} {c['date']} {c['subject'][:60]}\n      {files}")
+        sections.append(("recent commits", "## Recent commits\n" + "\n".join(out)))
+
+    footer = (
+        f"\n[index] incremental check {check['total_ms']:.1f}ms"
+        f" · changed {check['changed']} · parse {check['parse_ms']:.1f}ms"
+    )
+    payload = {"title": title, "subtitle": sub, "sections": sections, "footer": footer, "kind": "map"}
+    payload["working"] = {
+        "files": len(wt_code),
+        "non_code": len(wt["files"]) - len(wt_code),
+        "insertions": sum(f["added"] for f in wt_code),
+        "deletions": sum(f["removed"] for f in wt_code),
+    }
+    return payload
+
+
+WT_MAX = 10
+_WT_ORDER = {"M": 0, "A": 1, "R": 2, "C": 3, "??": 4, "UU": 5, "D": 6}
+
+
+def _working_tree_section(conn: sqlite3.Connection, wt: dict, code: list[dict]) -> str:
+    """The files `git status` calls dirty, ordered by state and churn.
+
+    This is the first section of the map on purpose: when a file is half edited,
+    the useful question is "what am I in the middle of", not "what is the
+    architecture" - and a map cut short by the budget keeps this section.
+    """
+    syms = {r[0]: r[1] for r in conn.execute(
+        "SELECT file, COUNT(*) FROM symbols WHERE kind<>'module' GROUP BY file"
+    )}
+    rows = sorted(code, key=lambda f: (
+        _WT_ORDER.get(f["status"], 9), -(f["added"] + f["removed"]), f["path"]
+    ))
+    lines = []
+    for f in rows[:WT_MAX]:
+        churn = f"+{f['added']} −{f['removed']}" if (f["added"] or f["removed"]) else (
+            "untracked" if f["untracked"] else ""
+        )
+        n = syms.get(f["path"])
+        sym = _plural(n, "symbol") if n is not None else ("deleted" if f["deleted"] else "not indexed")
+        lines.append(f"  {f['status']:<2} {f['path']:<40} {churn:<12} {sym}")
+    if len(rows) > WT_MAX:
+        lines.append(f"  … {len(rows) - WT_MAX} more changed code files")
+    untracked = sum(1 for f in code if f["untracked"])
+    head = (
+        f"## Working tree ({_plural(len(code), 'code file')} changed"
+        f" · +{sum(f['added'] for f in code)} −{sum(f['removed'] for f in code)}"
+        + (f" · {untracked} untracked" if untracked else "")
+        + " · git status)"
+    )
+    non_code = [f["path"] for f in wt["files"] if not langs.detect_lang(f["path"])]
+    if non_code:
+        shown = ", ".join(non_code[:4]) + (" …" if len(non_code) > 4 else "")
+        lines.append(f"  (+{_plural(len(non_code), 'non-code change')}: {shown})")
+    return head + "\n" + "\n".join(lines)
+
+
+# --------------------------------------------------------------------------- #
+# focus
+# --------------------------------------------------------------------------- #
+def resolve(conn: sqlite3.Connection, target: str) -> tuple[str, object, list[dict]]:
+    t = target.strip().replace("\\", "/")
+    files = [r[0] for r in conn.execute("SELECT path FROM files")]
+    if t in files:
+        return "file", t, []
+    hits = [f for f in files if f.endswith("/" + t)]
+    if hits:
+        return "file", hits[0], [{"path": h} for h in hits[1:5]]
+
+    def rank(rows):
+        rows = sorted(rows, key=lambda r: (_is_test_file(r["file"]), len(r["qualname"]), r["file"]))
+        if len(rows) > 1:  # prefer the definition that the name's callers actually import
+            head = rows[:6]
+            head.sort(key=lambda r: (-_support(conn, r["name"], r["file"]), _is_test_file(r["file"]), len(r["qualname"])))
+            rows = head + rows[6:]
+        return rows
+
+    rows = rank([_row(r) for r in conn.execute(
+        "SELECT * FROM symbols WHERE name=? AND kind<>'module'", (t,))])
+    if not rows:
+        rows = rank([_row(r) for r in conn.execute(
+            "SELECT * FROM symbols WHERE qualname=? AND kind<>'module'", (t,))])
+    if not rows:
+        rows = rank([_row(r) for r in conn.execute(
+            "SELECT * FROM symbols WHERE (qualname LIKE ? OR qualname LIKE ?) AND kind<>'module' LIMIT 40",
+            (f"%.{t}", f"{t}.%"))])
+    if not rows:
+        rows = rank([_row(r) for r in conn.execute(
+            "SELECT * FROM symbols WHERE name LIKE ? AND kind<>'module' LIMIT 40", (f"%{t}%",))])
+    if not rows:
+        return "missing", None, []
+    return "symbol", rows[0], rows[1:6]
+
+
+def _def_of(conn: sqlite3.Connection, name: str, prefer_file: str) -> dict | None:
+    rows = [_row(r) for r in conn.execute(
+        "SELECT * FROM symbols WHERE name=? AND kind<>'module' LIMIT 20", (name,))]
+    if not rows:
+        return None
+    rows.sort(key=lambda r: (r["file"] != prefer_file, _is_test_file(r["file"]), len(r["qualname"])))
+    if rows[0]["file"] != prefer_file and len(rows) > 1:
+        head = rows[:5]
+        head.sort(key=lambda r: (r["file"] != prefer_file, -_support(conn, r["name"], r["file"]), len(r["qualname"])))
+        rows = head + rows[5:]
+    return rows[0]
+
+
+def _callers(conn: sqlite3.Connection, name: str, skip_id: int | None, exclude_tests: bool = True,
+             prefer_file: str | None = None, strict: bool = False, stats: dict | None = None) -> list[dict]:
+    rows = [_row(r) for r in conn.execute(
+        """
+        SELECT e.line AS call_line, s.id, s.file, s.name, s.qualname, s.kind, s.start_line, s.end_line, s.sig
+        FROM edges e JOIN symbols s ON s.id = e.src_id
+        WHERE e.kind = 'calls' AND e.dst_name = ? AND (? IS NULL OR s.id <> ?)
+        ORDER BY s.file, e.line
+        """,
+        (name, skip_id, skip_id),
+    )]
+    out, seen, dropped = [], set(), 0
+    for r in rows:
+        if r["id"] in seen:
+            continue
+        if exclude_tests and _is_test_file(r["file"]):
+            continue
+        seen.add(r["id"])
+        if strict and prefer_file and not _import_related(conn, r["file"], prefer_file):
+            dropped += 1
+            continue
+        out.append(r)
+    if stats is not None:
+        stats["name_only"] = stats.get("name_only", 0) + dropped
+    if prefer_file:
+        want = langs.detect_lang(prefer_file)
+        out.sort(key=lambda r: (langs.detect_lang(r["file"]) != want, r["file"], r["call_line"]))
+    return out
+
+
+def _callees(conn: sqlite3.Connection, src_id: int) -> list[dict]:
+    rows = [_row(r) for r in conn.execute(
+        "SELECT dst_name AS name, MIN(line) AS line FROM edges WHERE src_id=? AND kind='calls' GROUP BY dst_name ORDER BY line",
+        (src_id,),
+    )]
+    return rows
+
+
+def _tests(conn: sqlite3.Connection, name: str, limit: int = 4) -> list[dict]:
+    rows = [_row(r) for r in conn.execute(
+        """
+        SELECT s.id, s.file, s.name, s.qualname, s.start_line, s.end_line, MIN(e.line) AS call_line
+        FROM edges e JOIN symbols s ON s.id = e.src_id
+        WHERE e.kind = 'tests' AND e.dst_name = ?
+        GROUP BY s.id
+        ORDER BY s.file, s.start_line LIMIT ?
+        """,
+        (name, limit),
+    )]
+    return rows
+
+
+def _callers_up(conn: sqlite3.Connection, sym: dict, depth: int = 2,
+                per_level: int = 10) -> list[tuple[dict, int]]:
+    """Non-test callers up to `depth` hops up, as (caller, hop) pairs.
+
+    A method borrows its class's callers at hop 1: `parse()` calling `Tree(...)`
+    is what makes the parser run its `handle_starttag`, so for the purpose of
+    finding the tests that exercise a handler, constructing the class is a call
+    to the handler.
+    """
+    seen = {sym["id"]}
+    frontier: list[dict] = [sym]
+    if "." in sym.get("qualname", ""):
+        class_name = sym["qualname"].rsplit(".", 1)[0]
+        row = conn.execute(
+            "SELECT * FROM symbols WHERE qualname=? AND kind='class'", (class_name,)
+        ).fetchone()
+        if row is not None:
+            alias = _row(row)
+            seen.add(alias["id"])
+            frontier.append(alias)
+    out: list[tuple[dict, int]] = []
+    for hop in range(1, depth + 1):
+        nxt: list[dict] = []
+        for node in frontier:
+            for caller in _callers(conn, node["name"], node["id"], exclude_tests=True):
+                if caller["id"] in seen:
+                    continue
+                seen.add(caller["id"])
+                out.append((caller, hop))
+                nxt.append(caller)
+        frontier = nxt[:per_level]
+        if not frontier:
+            break
+    return out[: per_level * depth]
+
+
+def tests_for(conn: sqlite3.Connection, sym: dict, limit: int = 6,
+              max_distance: int = 3) -> list[dict]:
+    """Tests that reach `sym`, closest first.
+
+    distance 1 - the test calls the symbol directly;
+    distance n - the test calls a function n-1 hops above the symbol
+    (for a method, its class's callers count as one hop).  Direct tests always
+    come first, so a budget cut never hides the cheapest test to run.
+    """
+    rows: list[dict] = []
+    seen: set[int] = set()
+
+    def add(row: dict, distance: int, caller: dict | None = None) -> None:
+        if row["id"] in seen or len(rows) >= limit:
+            return
+        seen.add(row["id"])
+        entry = {**row, "hop": distance}
+        if caller is not None:
+            entry["via"] = caller["qualname"]
+            entry["via_file"] = caller["file"]
+        rows.append(entry)
+
+    for test in _tests(conn, sym["name"], limit):
+        add(test, 1)
+    if max_distance >= 2:
+        for caller, hop in _callers_up(conn, sym, depth=max_distance - 1):
+            for test in _tests(conn, caller["name"], 3):
+                add(test, hop + 1, caller)
+    return rows
+
+
+def focus_payload(
+    root: str | Path,
+    conn: sqlite3.Connection,
+    target: str,
+    check: dict,
+    max_callers: int = 6,
+    max_callees: int = 6,
+    max_tests: int = 4,
+    budget: int | None = None,
+) -> dict:
+    root = Path(root).resolve()
+    kind, obj, candidates = resolve(conn, target)
+    sections: list[tuple[str, str]] = []
+    meta: dict = {"target": target, "kind": kind, "candidates": candidates}
+
+    if kind == "missing":
+        return {
+            "title": f"# ctxmap focus · {target} · not found",
+            "subtitle": f"root {root}",
+            "sections": [],
+            "footer": "",
+            "kind": "focus",
+            **meta,
+        }
+
+    if kind == "file":
+        rel = obj
+        lines = read_lines(root, rel)
+        lang = langs.detect_lang(rel) or ""
+        syms = [_row(r) for r in conn.execute(
+            "SELECT * FROM symbols WHERE file=? AND kind<>'module' ORDER BY start_line", (rel,))]
+        title = f"# ctxmap focus · file {rel} · {len(syms)} symbols · {len(lines)} lines"
+        sub = f"{root / rel}"
+        meta["symbols"] = len(syms)
+        meta["must_keep"] = 2
+
+        if syms:
+            outline = "\n".join(
+                f"  {s['qualname']:<36} {s['start_line']:>4}-{s['end_line']:<4} {s['sig'][:78]}"
+                for s in syms[:40]
+            )
+            if len(syms) > 40:
+                outline += f"\n  … {len(syms) - 40} more symbols"
+            sections.append(("symbols", f"## Symbols ({len(syms)})\n{outline}"))
+
+        if len(lines) <= 120:
+            body = numbered(lines, 1, len(lines))
+            sections.append(("source", f"## Source · whole file\n```{lang}\n{body}\n```"))
+        else:
+            fan = {r[0]: r[1] for r in conn.execute(
+                "SELECT e.dst_name, COUNT(DISTINCT e.src_id) FROM edges e"
+                " JOIN symbols s ON s.id=e.src_id WHERE e.kind='calls' AND s.file=? GROUP BY e.dst_name",
+                (rel,))}
+            core = sorted(syms, key=lambda s: (-fan.get(s["name"], 0), -(s["end_line"] - s["start_line"])))[:3]
+            blocks = []
+            for s in core:
+                end = min(s["end_line"], s["start_line"] + 45)
+                blocks.append(f"### {s['qualname']}  {s['start_line']}-{s['end_line']}\n```{lang}\n{numbered(lines, s['start_line'], end)}\n```")
+            sections.append((
+                "source",
+                f"## Source · {len(lines)} lines, 3 core symbols packed (whole file not sent)\n" + "\n".join(blocks),
+            ))
+
+        stats: dict = {}
+        callers: list[dict] = []
+        for s in syms:
+            for c in _callers(conn, s["name"], s["id"], prefer_file=rel, strict=True, stats=stats):
+                c = dict(c)
+                c["target_name"] = s["name"]
+                callers.append(c)
+        callees: list[dict] = []
+        for s in syms[:6]:
+            for c in _callees(conn, s["id"])[:3]:
+                if _def_of(conn, c["name"], rel):
+                    callees.append({**c, "owner": s["name"]})
+        tests: list[dict] = []
+        for s in syms[:12]:
+            tests.extend(tests_for(conn, s, limit=2, max_distance=2))
+        sections.extend(
+            _neighbour_sections(conn, root, callers, callees, max_callers, max_callees, prefer_file=rel,
+                                name_only=stats.get("name_only", 0))
+        )
+        tests = _dedupe(tests)
+        if tests:
+            sections.append(("tests", _tests_section(root, tests[:max_tests])))
+        log = gitx.file_log(root, rel, 3)
+        if log:
+            sections.append(("history", "## Recent changes\n" + "\n".join(
+                f"  {c['hash']} {c['date']} {c['subject'][:70]}" for c in log)))
+        meta["symbol_list"] = [f"{s['qualname']}:{s['start_line']}" for s in syms[:12]]
+    else:
+        sym = obj
+        rel = sym["file"]
+        lines = read_lines(root, rel)
+        start, end = sym["start_line"], sym["end_line"]
+        end_capped = min(end, start + MAX_SOURCE_LINES - 1)
+        body = numbered(lines, start, end_capped)
+        if end > end_capped:
+            body += f"\n      … ({end - end_capped} more lines)"
+        lang = langs.detect_lang(rel) or ""
+        title = f"# ctxmap focus · {sym['qualname']} ({sym['kind']}) · {rel}:{start}-{end} · {end - start + 1} lines"
+        sub = f"{root / rel}\n{sym['sig']}"
+        sections.append(("source", f"## Source\n```{lang}\n{body}\n```"))
+        meta.update({"symbol": sym, "lines": len(lines)})
+
+        stats: dict = {}
+        callers = _callers(conn, sym["name"], sym["id"], prefer_file=rel, strict=True, stats=stats)
+        callees = _callees(conn, sym["id"])
+        sections.extend(_neighbour_sections(
+            conn, root, callers, callees, max_callers, max_callees, prefer_file=rel,
+            name_only=stats.get("name_only", 0)))
+        tests = tests_for(conn, sym, limit=max_tests)
+        if tests:
+            sections.append(("tests", _tests_section(root, tests)))
+        log = gitx.file_log(root, rel, 3)
+        if log:
+            sections.append(("history", "## Recent changes\n" + "\n".join(
+                f"  {c['hash']} {c['date']} {c['subject'][:70]}" for c in log)))
+        # depth 2 — compressed one-liners, first to be dropped under budget;
+        # with room left over it carries 1-2 second-hop bodies too
+        left = budget_left(budget, title, sub, sections, reserve=80)
+        deep = _depth2(conn, callers, callees, prefer_file=rel, root=root, budget_left=left)
+        if deep:
+            sections.append(("depth-2", deep))
+
+    footer = (
+        f"\n[index] incremental check {check['total_ms']:.1f}ms · changed {check['changed']}"
+        f" · indexed {check['files']} files / {check['symbols']} symbols / {check['edges']} edges"
+    )
+    if candidates:
+        cands = ", ".join(
+            (c.get("qualname") or c.get("path") or "?") + (f" ({c['file']}:{c['start_line']})" if c.get("file") else "")
+            for c in candidates[:5]
+        )
+        footer += f"\n[also matched] {cands}"
+    return {"title": title, "subtitle": sub, "sections": sections, "footer": footer, "kind": "focus", **meta}
+
+
+def _dedupe(rows: list[dict]) -> list[dict]:
+    seen, out = set(), []
+    for r in rows:
+        if r["id"] in seen:
+            continue
+        seen.add(r["id"])
+        out.append(r)
+    return out
+
+
+def _neighbour_sections(conn, root, callers, callees, max_callers, max_callees, prefer_file: str,
+                        name_only: int = 0) -> list[tuple[str, str]]:
+    """Depth-1 neighbours as real code: caller call-sites, callee definition heads."""
+    out: list[tuple[str, str]] = []
+    if callers:
+        blocks = []
+        for c in _dedupe(callers)[:max_callers]:
+            lines = read_lines(root, c["file"])
+            snip = numbered(lines, c["call_line"] - 3, c["call_line"] + 3)
+            tag = f" [via {c['target_name']}]" if c.get("target_name") else ""
+            blocks.append(f"### {c['qualname']}  {c['file']}:{c['call_line']} (call site){tag}\n```\n{snip}\n```")
+        total = len(_dedupe(callers))
+        hint = f" (+{name_only} name-only matches hidden)" if name_only else ""
+        text = f"## Callers ({total}{hint})\n" + "\n".join(blocks)
+        if total > len(blocks):
+            text += f"\n  … {total - len(blocks)} more callers (raise --max-callers)"
+        out.append(("callers", text))
+
+    if callees:
+        same, near, far, missing = [], [], [], []
+        shown: set[str] = set()
+        pkg = prefer_file.split("/", 1)[0] if "/" in prefer_file else "(root)"
+        for c in callees:
+            if c["name"] in shown:
+                continue
+            shown.add(c["name"])
+            d = _def_of(conn, c["name"], prefer_file)
+            if d is None:
+                missing.append(c["name"])
+            elif d["file"] == prefer_file:
+                same.append((c, d))
+            elif (d["file"].split("/", 1)[0] if "/" in d["file"] else "(root)") == pkg:
+                near.append((c, d))
+            else:
+                far.append(d)
+        blocks = []
+        for c, d in (same + near)[:max_callees]:
+            lines = read_lines(root, d["file"])
+            snip = numbered(lines, max(1, d["start_line"] - 1), d["start_line"] + 5)
+            blocks.append(
+                f"### {d['qualname']}  {d['file']}:{d['start_line']}-{d['end_line']} (definition head)\n"
+                f"```\n{snip}\n```"
+            )
+        head = f"## Callees ({len(same) + len(near) + len(far) + len(missing)} by name, same-file first)"
+        text = head + "\n" + "\n".join(blocks) if blocks else head
+        rest = [d["qualname"] for d in far] + missing
+        if rest:
+            text += "\n  also called (name-level, not expanded): " + ", ".join(rest[:12])
+        out.append(("callees", text))
+    return out
+
+
+def _tests_section(root, tests: list[dict]) -> str:
+    blocks = []
+    hops: dict[int, int] = {}
+    for t in tests:
+        hops[t.get("hop", 1)] = hops.get(t.get("hop", 1), 0) + 1
+        lines = read_lines(root, t["file"])
+        snip = numbered(lines, t["start_line"], min(t["end_line"], t["start_line"] + 11))
+        via = f"  [via {t['via']}]" if t.get("via") else ""
+        blocks.append(
+            f"### {t['qualname']}  {t['file']}:{t['start_line']}-{t['end_line']}{via}\n"
+            f"```\n{snip}\n```"
+        )
+    label = " · ".join(f"{hop}-hop {n}" for hop, n in sorted(hops.items()))
+    return f"## Tests ({len(tests)}{' · ' + label if label else ''})\n" + "\n".join(blocks)
+
+
+def _depth2(conn, callers, callees, prefer_file: str, limit: int = 6,
+            root: str | Path | None = None, budget_left: int | None = None) -> str | None:
+    """One hop further out than the neighbour sections: names, plus bodies if the budget allows.
+
+    At depth 2 a name and a line number often only raise the next question, so a
+    roomy budget buys the first `SNIPPET_LINES` lines of up to two second-hop
+    functions - and a tight one falls back to the compressed name list.  A
+    function that is plumbing (`util_reason`) keeps its name but never its body:
+    `retry_io` is not what the query was about, and 12 lines of it are 12 lines
+    of noise.
+    """
+    out: list[str] = []
+    seen = set()
+    room = budget_left
+    want_bodies = 2 if (root is not None and (room or 0) > 160) else 0
+    bodies = 0
+    utils = 0
+    for c in _dedupe(callers)[:4]:
+        for up in _callers(conn, c["name"], c["id"]):
+            key = ("up", up["qualname"])
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(f"  {c['qualname']} ← {up['qualname']} ({up['file']}:{up['call_line']})")
+            if len(out) >= limit:
+                return _depth2_text(out, bodies, utils)
+    for c in callees[:4]:
+        d = _def_of(conn, c["name"], prefer_file)
+        if d is None:
+            continue
+        kids = [k for k in _callees(conn, d["id"])[:3] if _def_of(conn, k["name"], prefer_file)]
+        if not kids:
+            continue
+        out.append(f"  {d['qualname']} → " + ", ".join(k["name"] for k in kids))
+        if bodies < want_bodies and root is not None:
+            for k in kids:
+                kd = _def_of(conn, k["name"], prefer_file)
+                if kd is None or kd["kind"] == "class" or kd["id"] in (d["id"],):
+                    continue
+                reason = util_reason(conn, kd)
+                if reason:
+                    utils += 1
+                    continue
+                text = body_snippet(root, kd)
+                cost = count_tokens(text) + 8
+                if room is not None and cost > room:
+                    break
+                lang = langs.detect_lang(kd["file"]) or ""
+                end = min(kd["end_line"], kd["start_line"] + SNIPPET_LINES - 1)
+                out.append(f"    ### {kd['qualname']}  {kd['file']}:{kd['start_line']}-{end}")
+                out.append(f"    ```{lang}")
+                out.extend("    " + ln for ln in text.splitlines())
+                out.append("    ```")
+                if room is not None:
+                    room -= cost
+                bodies += 1
+                break
+        if len(out) >= limit:
+            break
+    if not out:
+        return None
+    return _depth2_text(out, bodies, utils)
+
+
+def _depth2_text(lines: list[str], bodies: int, utils: int = 0) -> str:
+    head = (
+        "## Depth 2 (names only)" if not bodies
+        else f"## Depth 2 (names + {_plural(bodies, 'second-hop body')})"
+    )
+    if utils:
+        head += f" · {_plural(utils, 'util')} left as names"
+    return head + "\n" + "\n".join(lines)

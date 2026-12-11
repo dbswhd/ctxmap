@@ -1,0 +1,264 @@
+"""Incremental SQLite index: `.ctxmap/index.db`.
+
+Tables (as specified):
+  files(path, mtime_ns, size, lang)
+  symbols(id, file, name, qualname, kind, start_line, end_line, sig)
+  edges(src_id, dst_name, kind, line)      kind in calls | imports | inherits | tests
+
+The index is refreshed right before a query: `git ls-files --cached --others
+--exclude-standard` gives the tracked set plus the new files that are not
+`git add`ed yet (`.gitignore` still wins), stat() decides what changed, and only
+those files are re-parsed.  With no changes the whole check is a couple of
+dozen milliseconds.
+"""
+from __future__ import annotations
+
+import os
+import sqlite3
+import subprocess
+import time
+from pathlib import Path
+
+from . import langs
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS files(
+    path TEXT PRIMARY KEY,
+    mtime_ns INTEGER NOT NULL,
+    size INTEGER NOT NULL,
+    lang TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS symbols(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    file TEXT NOT NULL,
+    name TEXT NOT NULL,
+    qualname TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    start_line INTEGER NOT NULL,
+    end_line INTEGER NOT NULL,
+    sig TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_symbols_name ON symbols(name);
+CREATE INDEX IF NOT EXISTS idx_symbols_file ON symbols(file);
+CREATE INDEX IF NOT EXISTS idx_symbols_qual ON symbols(qualname);
+CREATE TABLE IF NOT EXISTS edges(
+    src_id INTEGER NOT NULL,
+    dst_name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    line INTEGER NOT NULL,
+    UNIQUE(src_id, dst_name, kind, line)
+);
+CREATE INDEX IF NOT EXISTS idx_edges_dst ON edges(dst_name, kind);
+CREATE INDEX IF NOT EXISTS idx_edges_src ON edges(src_id, kind);
+CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
+"""
+
+GENERATION = 0  # bumped on every update so downstream caches can invalidate
+
+SKIP_DIRS = {
+    ".git", ".hg", ".svn", ".venv", "venv", "env", "node_modules", "__pycache__",
+    ".ctxmap", ".mypy_cache", ".pytest_cache", ".ruff_cache", "dist", "build",
+    ".next", "site-packages", "target",
+}
+
+
+def db_path(root: str | os.PathLike) -> Path:
+    return Path(root).resolve() / ".ctxmap" / "index.db"
+
+
+def connect(root: str | os.PathLike) -> sqlite3.Connection:
+    path = db_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path, timeout=10)
+    conn.row_factory = sqlite3.Row
+    fresh = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='files'").fetchone() is None
+    if fresh:
+        conn.executescript(SCHEMA)
+        conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('root', ?)", (str(Path(root).resolve()),))
+        conn.commit()
+    # The index is a rebuildable cache: trade crash durability for speed.
+    conn.execute("PRAGMA journal_mode=OFF")
+    conn.execute("PRAGMA synchronous=OFF")
+    conn.execute("PRAGMA temp_store=MEMORY")
+    return conn
+
+
+def tracked_files(root: str | os.PathLike) -> list[str]:
+    """Files to index: git-known paths plus untracked ones that are not ignored.
+
+    `--cached --others --exclude-standard` is `git ls-files` widened to files that
+    exist on disk but were never `git add`ed: a brand-new module is searchable the
+    moment it is saved, while `--exclude-standard` still honours .gitignore (and
+    .git/info/exclude, core.excludesFile) so build output and secrets stay out.
+    """
+    root = Path(root)
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+            capture_output=True, check=True, timeout=30,
+        ).stdout
+        files = [
+            f.decode("utf-8", "replace") for f in out.split(b"\0")
+            if f and not f.decode("utf-8", "replace").startswith(".ctxmap/")
+        ]
+        if files:
+            return list(dict.fromkeys(files))
+    except (OSError, subprocess.SubprocessError):
+        pass
+    found: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and not d.startswith("."))
+        for fn in filenames:
+            found.append(os.path.relpath(os.path.join(dirpath, fn), root).replace(os.sep, "/"))
+    return sorted(found)
+
+
+def _link_tests(conn: sqlite3.Connection) -> int:
+    """Rebuild `tests` edges: a symbol in a test file that calls/imports a
+    non-test symbol points at that symbol."""
+    conn.execute("DELETE FROM edges WHERE kind='tests'")
+    files = [r[0] for r in conn.execute("SELECT path FROM files")]
+    tests = [f for f in files if langs.is_test_path(f)]
+    if not tests:
+        return 0
+    marks = ",".join("?" * len(tests))
+    cur = conn.execute(
+        f"""
+        INSERT OR IGNORE INTO edges(src_id, dst_name, kind, line)
+        SELECT e.src_id, e.dst_name, 'tests', e.line
+        FROM edges e
+        JOIN symbols s ON s.id = e.src_id
+        JOIN symbols d ON d.name = e.dst_name
+        WHERE e.kind IN ('calls', 'imports')
+          AND s.file IN ({marks}) AND d.file NOT IN ({marks})
+        """,
+        (*tests, *tests),
+    )
+    return cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+
+
+def update(root: str | os.PathLike, conn: sqlite3.Connection, full: bool = False) -> dict:
+    """Bring the index up to date.  Params: full=True rebuilds everything."""
+    t0 = time.perf_counter()
+    root = Path(root).resolve()
+    if full:
+        conn.execute("DELETE FROM edges")
+        conn.execute("DELETE FROM symbols")
+        conn.execute("DELETE FROM files")
+        conn.execute("DELETE FROM sqlite_sequence WHERE name='symbols'")
+
+    tracked = [p for p in tracked_files(root) if langs.detect_lang(p)]
+    known = {r["path"]: (r["mtime_ns"], r["size"]) for r in conn.execute("SELECT path, mtime_ns, size FROM files")}
+
+    changed: list[str] = []
+    stats: dict[str, int] = {}
+    tracked_set: set[str] = set()
+    for rel in tracked:
+        try:
+            st = (root / rel).stat()
+        except OSError:  # tracked but gone from disk -> treat as removed
+            continue
+        tracked_set.add(rel)
+        if known.get(rel) != (st.st_mtime_ns, st.st_size):
+            changed.append(rel)
+    removed = [p for p in known if p not in tracked_set]
+    stats["added"] = sum(1 for p in changed if p not in known)
+    stats["modified"] = sum(1 for p in changed if p in known)
+    stats["removed"] = len(removed)
+
+    for rel in changed + removed:
+        ids = [r[0] for r in conn.execute("SELECT id FROM symbols WHERE file=?", (rel,))]
+        if ids:
+            conn.executemany("DELETE FROM edges WHERE src_id=?", [(i,) for i in ids])
+        conn.execute("DELETE FROM symbols WHERE file=?", (rel,))
+        conn.execute("DELETE FROM files WHERE path=?", (rel,))
+        conn.execute("DELETE FROM meta WHERE key = ?", (f"entry:{rel}",))
+
+    next_id = conn.execute("SELECT COALESCE(MAX(id), 0) FROM symbols").fetchone()[0] + 1
+
+    parse_ms = 0.0
+    for rel in changed:
+        fp = root / rel
+        lang = langs.detect_lang(rel)
+        try:
+            data = fp.read_bytes()
+            st = fp.stat()
+        except OSError:
+            continue
+        t1 = time.perf_counter()
+        try:
+            syms, edges = langs.extract(data, lang, rel)
+        except Exception:  # unparsable file -> keep going, record as module only
+            syms, edges = langs.extract(b"", lang, rel)
+        parse_ms += (time.perf_counter() - t1) * 1000.0
+        ids = list(range(next_id, next_id + len(syms)))
+        next_id += len(syms)
+        conn.executemany(
+            "INSERT INTO symbols(id, file, name, qualname, kind, start_line, end_line, sig)"
+            " VALUES(?,?,?,?,?,?,?,?)",
+            [
+                (ids[i], rel, s.name, s.qualname, s.kind, s.start_line, s.end_line, s.sig)
+                for i, s in enumerate(syms)
+            ],
+        )
+        rows = []
+        for e in edges:
+            src = ids[e.src] if 0 <= e.src < len(ids) else (ids[0] if ids else None)
+            if src is not None:
+                rows.append((src, e.dst_name, e.kind, e.line))
+        conn.executemany(
+            "INSERT OR IGNORE INTO edges(src_id, dst_name, kind, line) VALUES(?,?,?,?)", rows
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO files(path, mtime_ns, size, lang) VALUES(?,?,?,?)",
+            (rel, st.st_mtime_ns, st.st_size, lang),
+        )
+        # a top-level `if __name__ == "__main__"` guard marks a real entry point
+        conn.execute("DELETE FROM meta WHERE key = ?", (f"entry:{rel}",))
+        if b"__name__" in data and b"__main__" in data:
+            conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?, '1')", (f"entry:{rel}",))
+
+    rebuilt_tests = 0
+    if changed or removed:
+        rebuilt_tests = _link_tests(conn)
+        counts = recount(conn)
+    else:
+        counts = counters(conn)
+    conn.commit()
+    global GENERATION
+    GENERATION += 1
+
+    return {
+        "root": str(root),
+        "changed": len(changed),
+        **stats,
+        "rebuilt_tests": rebuilt_tests,
+        "parse_ms": round(parse_ms, 2),
+        "total_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        **counts,
+    }
+
+
+_COUNT_KEYS = ("files", "symbols", "modules", "edges")
+
+
+def recount(conn: sqlite3.Connection) -> dict[str, int]:
+    """Expensive full counts - run only after the index actually changed."""
+    files = conn.execute("SELECT COUNT(*) FROM files").fetchone()[0]
+    symbols = conn.execute("SELECT COUNT(*) FROM symbols WHERE kind<>'module'").fetchone()[0]
+    modules = conn.execute("SELECT COUNT(*) FROM symbols WHERE kind='module'").fetchone()[0]
+    edges = conn.execute("SELECT COUNT(*) FROM edges").fetchone()[0]
+    counts = {"files": files, "symbols": symbols, "modules": modules, "edges": edges}
+    conn.executemany(
+        "INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)",
+        [(f"count.{k}", str(v)) for k, v in counts.items()],
+    )
+    return counts
+
+
+def counters(conn: sqlite3.Connection) -> dict[str, int]:
+    """O(1) read of counts cached in `meta` (keeps the no-change path fast)."""
+    rows = {r["key"]: r["value"] for r in conn.execute("SELECT key, value FROM meta WHERE key LIKE 'count.%'")}
+    if all(f"count.{k}" in rows for k in _COUNT_KEYS):
+        return {k: int(rows[f"count.{k}"]) for k in _COUNT_KEYS}
+    return recount(conn)

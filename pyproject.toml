@@ -1,0 +1,53 @@
+[project]
+name = "ctxmap"
+version = "0.1.0"
+description = "Token-budgeted code context packer: incremental SQLite index + map/focus/find/MCP."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+authors = [{ name = "Yunjong Jang" }]
+keywords = [
+  "ai-agents",
+  "code-context",
+  "codebase-index",
+  "llm",
+  "mcp",
+  "tree-sitter",
+]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Software Development :: Code Generators",
+  "Topic :: Software Development :: Libraries :: Python Modules",
+]
+dependencies = [
+  "tree-sitter>=0.25",
+  "tree-sitter-python>=0.23",
+  "tree-sitter-javascript>=0.23",
+  "tree-sitter-typescript>=0.23",
+]
+
+[project.optional-dependencies]
+tokens = ["tiktoken>=0.7"]
+rg = ["ripgrep>=14"]          # puts a real `rg` binary on the venv PATH for `ctxmap find`
+dev = ["pytest>=8"]
+
+[project.scripts]
+ctxmap = "ctxmap.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/dbswhd/ctxmap"
+Repository = "https://github.com/dbswhd/ctxmap"
+Issues = "https://github.com/dbswhd/ctxmap/issues"
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["ctxmap"]
