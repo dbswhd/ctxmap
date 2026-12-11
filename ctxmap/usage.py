@@ -19,6 +19,12 @@ be cut short.  `claude_usage()` aggregates them - `requestId` deduped, sidechain
 counted apart, five context buckets - and never raises: no directory, a broken
 line or a gigabyte of log all end as a smaller number, not an exception.
 
+`latest_context()` answers the one number a `Stop` hook needs every turn: how
+large the newest main-chain request in a transcript tail was.  Same `input +
+cache_creation + cache_read` sum, read backwards so no log is parsed whole, with
+`CTXMAP_CONTEXT_WARN` (default `150_000`, `0` = off) as the size worth one line
+to the person.
+
 Nothing here may break a query: a read-only checkout, a full disk or a garbled
 line is swallowed (`CTXMAP_NO_LOG=1` switches logging off entirely, which is
 what a benchmark wants when it compares wall-clock time).
@@ -242,6 +248,7 @@ def sessions(rows: list[dict], only: str = "") -> dict:
 # sent back to the model - input + the two cache columns - and that is the number
 # that runs into the window, not the size of any one tool result.
 CLAUDE_ENV = "CTXMAP_CLAUDE_PROJECTS"
+CONTEXT_ENV = "CTXMAP_CONTEXT_WARN"  # the size a `Stop` hook mentions to the person
 CLAUDE_LIMIT = 150_000  # "over" in the report: past this a request is paying for a window it rarely needs
 CLAUDE_BUCKETS = (
     ("~50k", 0, 50_000),
@@ -251,6 +258,22 @@ CLAUDE_BUCKETS = (
     ("600k~", 600_000, float("inf")),
 )
 CLAUDE_MAX_FILES = 400  # a year of logs is still one report: newest files first
+
+
+def warn_limit() -> int:
+    """The context size a `Stop` hook says one line about: `CTXMAP_CONTEXT_WARN`.
+
+    `150_000` unless the environment names another whole number; `0` (or anything
+    negative) turns the line off.  A value nobody can read as a number is not a reason
+    to change behaviour, so it keeps the default.
+    """
+    raw = os.environ.get(CONTEXT_ENV, "").strip()
+    if not raw:
+        return CLAUDE_LIMIT
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return CLAUDE_LIMIT
 
 
 def claude_dir(override: str = "") -> Path:
@@ -353,6 +376,41 @@ def _read_claude_row(row: dict, out: dict, seen: set[str]) -> None:
     out["cache_read"] += _int(usage.get("cache_read_input_tokens"))
     out["output"] += _int(usage.get("output_tokens"))
     out["sidechain_contexts" if side else "contexts"].append(context)
+
+
+def latest_context(lines: list[str]) -> int:
+    """Context of the newest main-chain request in a transcript tail, 0 when unknown.
+
+    A `Stop` hook asks this on every turn, so it walks backwards from the end and stops
+    at the first assistant message carrying `usage`: `input + cache_creation +
+    cache_read`, the same number `claude_session` totals.  `isSidechain` rows are
+    subagent turns - they share the window but do not describe the conversation's own
+    growth - and a broken line, a row without usage or an empty tail is just not the
+    row we were looking for.
+    """
+    for line in reversed(lines or []):
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or row.get("isSidechain"):
+            continue
+        message = row.get("message")
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            continue
+        used = message.get("usage")
+        if not isinstance(used, dict):
+            continue
+        total = sum(
+            _int(used.get(key))
+            for key in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+        )
+        if total:
+            return total
+    return 0
 
 
 def _claude_files(folder: Path) -> list[Path]:

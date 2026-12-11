@@ -12,7 +12,10 @@ What these tests pin down:
     unchanged note every Codex turn;
   * `--brief` stays inside a hook's budget (300 tokens, 12 lines);
   * `hook session-start`/`hook stop` never fail, and speak each agent's own dialect
-    (plain text for Claude, nothing for Codex, JSON for Antigravity).
+    (plain text for Claude, nothing for Codex, JSON for Antigravity);
+  * `hook stop` says one line through `systemMessage` once the context is past
+    `CTXMAP_CONTEXT_WARN`, counts the main chain only, and stays silent under the
+    limit, under `PreCompact`, with the warning off and on a transcript it cannot read.
 """
 import io
 import json
@@ -432,3 +435,144 @@ def test_hook_session_start_records_the_conversation_for_usage(root, monkeypatch
     from ctxmap import usage
 
     assert usage.read_session(root) == {**usage.read_session(root), "id": "s-hook", "agent": "claude"}
+
+
+# --------------------------------------------------------------------------- #
+# hook stop: one line when the context is already past CTXMAP_CONTEXT_WARN
+# --------------------------------------------------------------------------- #
+def _request(total, side=False):
+    """One assistant line of a Claude Code transcript: the three context columns."""
+    return {
+        "type": "assistant",
+        "isSidechain": side,
+        "message": {
+            "role": "assistant",
+            "content": [{"type": "text", "text": "골격부터 만들었습니다."}],
+            "usage": {
+                "input_tokens": 2_000,
+                "cache_creation_input_tokens": 3_000,
+                "cache_read_input_tokens": total - 5_000,
+                "output_tokens": 900,
+            },
+        },
+    }
+
+
+def _claude_stop(root, monkeypatch, capsys, log, event="Stop"):
+    payload = {"session_id": "s-ctx", "cwd": str(root), "transcript_path": log, "hook_event_name": event}
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
+    code = cli.main(["hook", "stop"])
+    return code, capsys.readouterr().out
+
+
+def test_hook_stop_is_silent_under_the_context_limit(root, monkeypatch, capsys):
+    log = _log(root, [{"type": "user", "message": {"role": "user", "content": "목표"}}, _request(120_000)])
+    code, out = _claude_stop(root, monkeypatch, capsys, log)
+    assert code == 0
+    assert out == ""
+    assert (root / handoff.NOTE).exists()  # the note is still written
+
+
+def test_hook_stop_says_one_line_past_the_context_limit(root, monkeypatch, capsys):
+    log = _log(root, [{"type": "user", "message": {"role": "user", "content": "목표"}}, _request(164_200)])
+    code, out = _claude_stop(root, monkeypatch, capsys, log)
+    assert code == 0
+    assert out.count("\n") == 1  # one line, and it is the whole of stdout
+    data = json.loads(out)
+    assert data["continue"] is True and data["suppressOutput"] is False
+    assert set(data) == {"continue", "suppressOutput", "systemMessage"}  # a warning, never a decision
+    line = data["systemMessage"]
+    assert "164k" in line and ">150k" in line
+    assert "/clear" in line and handoff.NOTE in line
+
+
+def test_hook_stop_ignores_a_subagents_tokens(root, monkeypatch, capsys):
+    main_under = _log(
+        root,
+        [_request(120_000), _request(400_000, side=True)],  # newest is a subagent's
+        name="under.jsonl",
+    )
+    code, out = _claude_stop(root, monkeypatch, capsys, main_under)
+    assert code == 0 and out == ""
+
+    main_over = _log(
+        root,
+        [_request(160_000), _request(20_000, side=True)],
+        name="over.jsonl",
+    )
+    code, out = _claude_stop(root, monkeypatch, capsys, main_over)
+    assert code == 0 and "160k" in json.loads(out)["systemMessage"]
+
+
+def test_hook_stop_under_precompact_says_nothing(root, monkeypatch, capsys):
+    log = _log(root, [_request(400_000)])
+    code, out = _claude_stop(root, monkeypatch, capsys, log, event="PreCompact")
+    assert code == 0
+    assert out == ""
+    assert (root / handoff.NOTE).exists()
+
+
+def test_hook_stop_context_warn_zero_turns_the_line_off(root, monkeypatch, capsys):
+    monkeypatch.setenv("CTXMAP_CONTEXT_WARN", "0")
+    log = _log(root, [_request(400_000)])
+    code, out = _claude_stop(root, monkeypatch, capsys, log)
+    assert code == 0 and out == ""
+
+
+def test_hook_stop_context_warn_moves_the_limit(root, monkeypatch, capsys):
+    monkeypatch.setenv("CTXMAP_CONTEXT_WARN", "200000")
+    under = _log(root, [_request(164_200)], name="under.jsonl")
+    assert _claude_stop(root, monkeypatch, capsys, under) == (0, "")
+
+    over = _log(root, [_request(210_000)], name="over.jsonl")
+    code, out = _claude_stop(root, monkeypatch, capsys, over)
+    assert code == 0
+    message = json.loads(out)["systemMessage"]
+    assert "210k" in message and ">200k" in message
+
+
+def test_hook_stop_survives_a_broken_or_missing_transcript(root, monkeypatch, capsys):
+    broken = _log(
+        root,
+        [
+            "not json at all",
+            '{"type":"assistant","message":',
+            '{"type":"assistant","isSidechain":false,"message":{"role":"user"}}',
+            '{"type":"assistant","message":{"role":"assistant","usage":{}}}',
+        ],
+        name="broken.jsonl",
+    )
+    assert _claude_stop(root, monkeypatch, capsys, broken) == (0, "")
+    assert _claude_stop(root, monkeypatch, capsys, str(root / "nope.jsonl")) == (0, "")
+
+
+def test_hook_stop_context_line_is_claude_only(root, monkeypatch, capsys):
+    log = _log(root, [_request(400_000)])
+    payload = {
+        "conversationId": "conv-ctx",
+        "cwd": str(root),
+        "transcriptPath": log,
+        "hookEventName": "Stop",
+        "fullyIdle": True,
+    }
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
+    assert cli.main(["hook", "stop", "--agent", "antigravity"]) == 0
+    assert capsys.readouterr().out.strip() == "{}"  # Antigravity's Stop has no such field
+
+    payload = json.dumps({"thread-id": "t-ctx", "cwd": str(root), "input-messages": ["코덱스 목표"]})
+    assert cli.main(["hook", "stop", "--agent", "codex", payload]) == 0
+    assert capsys.readouterr().out == ""  # Codex reads no stdout at all
+
+
+def test_latest_context_reads_the_newest_main_chain_request():
+    from ctxmap import usage
+
+    lines = [
+        json.dumps(_request(10_000)),
+        "garbage",
+        json.dumps(_request(90_000, side=True)),
+        "",
+    ]
+    assert usage.latest_context(lines) == 10_000
+    assert usage.latest_context([]) == 0
+    assert usage.latest_context(["garbage"]) == 0

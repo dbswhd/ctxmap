@@ -441,7 +441,7 @@ def build_parser() -> argparse.ArgumentParser:
     events = hook.add_subparsers(dest="event", required=True)
     for name, help_text in (
         ("session-start", "print the brief (JSON for Antigravity), record the session id"),
-        ("stop", "auto-write the handoff note for the session that just ended"),
+        ("stop", "auto-write the handoff note, then one line past CTXMAP_CONTEXT_WARN"),
     ):
         ev = events.add_parser(name, help=help_text)
         ev.add_argument("--agent", default="claude", choices=["claude", "codex", "antigravity"])

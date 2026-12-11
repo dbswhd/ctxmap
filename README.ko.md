@@ -34,7 +34,7 @@
 6. **`ui`** — 같은 색인을 브라우저에서 그래프로 보는 읽기 전용 뷰어. `mode=ro`로만 읽고 아무것도 쓰지 않는다.
 7. **사용 기록** — `map`/`focus`/`find`가 실행될 때마다 `.ctxmap/usage.jsonl`에 출력 토큰·소요 시간을 남기고, `stats`가 명령별 횟수와 평균을 함께 보여 준다(인덱스를 재구축해도 기록은 남는다). 후크가 남긴 `.ctxmap/session`이 있으면 어느 에이전트 대화의 호출인지도 함께 적히고, `ctxmap usage --sessions`가 세션별로 묶는 데다 Claude Code 자신의 로그에서 요청당 컨텍스트와 150k 초과 비중까지 읽어 붙인다.
 8. **`handoff`** — 세션을 끊기 전에 `docs/HANDOFF.md`(목표·지금까지·다음 한 수·건드린 파일·정한 것·열린 것·금지)를 남기고, 다음 세션이 그 뒤로 무엇이 움직였는지(커밋·미커밋·새 파일·없어진 파일)와 **"다음 한 수"가 이미 되어 있는지**를 한 번에 본다.
-9. **`hook`** — Claude Code·Codex·Antigravity가 같은 노트를 읽고 쓰는 단일 진입점(`session-start`는 두 줄 브리프, `stop`은 자동 작성). 세션이 노트 없이 끝나거나 눈먼 채로 시작하지 않는다. `hook install`이 그 항목을 세 도구의 전역 설정에 써 넣는다.
+9. **`hook`** — Claude Code·Codex·Antigravity가 같은 노트를 읽고 쓰는 단일 진입점(`session-start`는 두 줄 브리프, `stop`은 자동 작성, 트랜스크립트의 컨텍스트가 `CTXMAP_CONTEXT_WARN`(기본 150k)을 넘으면 Claude Code의 `systemMessage`로 한 줄 안내 — 정지는 막지 않는다). 세션이 노트 없이 끝나거나 눈먼 채로 시작하지 않는다. `hook install`이 그 항목을 세 도구의 전역 설정에 써 넣는다.
 
 파서는 tree-sitter로 Python/JS/TS를 읽고, 검색은 ripgrep이 있으면 쓰고 없으면 `git grep`, 그다음 순수 파이썬으로 내려간다.
 `tiktoken`이 있으면 cl100k_base로 토큰을 세고, 없거나 오프라인이면 휴리스틱 계수로 폴백한다.
@@ -395,11 +395,22 @@ ctxmap hook stop --agent antigravity             # Antigravity Stop (stdin JSON)
 
 | | 페이로드 | `session-start` 출력 | `stop` 출력 |
 | --- | --- | --- | --- |
-| Claude Code | stdin JSON (`session_id`, `cwd`, `transcript_path`) | 브리프 평문 | 없음 |
+| Claude Code | stdin JSON (`session_id`, `cwd`, `transcript_path`) | 브리프 평문 | 없음, 컨텍스트 기준을 넘으면 `{"systemMessage": …}` 한 줄 |
 | Codex | 마지막 argv JSON (`thread-id`, `cwd`, `input-messages`, `last-assistant-message`) | — (시작 이벤트 없음) | 없음 |
 | Antigravity | stdin JSON (`conversationId`, `cwd`, `transcriptPath`, `fullyIdle`) | `{"injectSteps":[{"systemMessage":{"systemMessage":"…"}}]}` | `{}` (`{"decision":"continue"}`는 절대 안 됨) |
 
 모든 후크는 종료코드 0이고 예외를 스스로 삼킨다. 실패하는 후크는 에이전트 세션을 망가뜨린다. 페이로드의 `cwd`는 저장소 루트까지 올려서 쓰므로, 에이전트가 어느 하위 디렉토리에서 놀았든 노트는 한 곳에 쌓인다. Antigravity의 `Stop`은 `fullyIdle`이 false면 건너뛴다(세션이 아직 안 끝났다).
+
+### `stop` — 컨텍스트가 이미 선을 넘었을 때 한 줄
+
+노트가 세션을 싸게 끊는 쪽이라면, 이건 나머지 반쪽 — 끊을 때가 됐다고 사람에게 말해 주는 쪽이다. `stop`은 `--auto`가 이미 읽는 트랜스크립트 꼬리에서 가장 최근 메인 체인 요청을 찾고(서브에이전트의 `isSidechain` 턴은 세지 않는다. 같은 창을 나눠 쓸 뿐 대화를 키우지 않는다), 그 요청의 `input + cache_creation + cache_read`를 `CTXMAP_CONTEXT_WARN`(기본 `150_000`, `0`이면 끔)과 견준다:
+
+```
+$ ctxmap hook stop
+{"continue": true, "suppressOutput": false, "systemMessage": "ctxmap: context 164k (>150k) — /clear로 새 세션을 열면 docs/HANDOFF.md에서 이어집니다"}
+```
+
+`systemMessage`는 턴을 살려 두지 않고 사람에게 닿는 유일한 Claude Code 출력이다. 종료코드 0인 후크의 평문 stdout·stderr는 아무에게도 닿지 않고("Claude never sees stderr from a hook that exits 0"), `decision`·`hookSpecificOutput.additionalContext`는 턴을 끝내는 대신 Claude를 다시 일하게 한다. 기준 미만이면 예전과 똑같이 무출력이고, `PreCompact`로 불렸을 때도 조용하다(이미 끊는 중이다). 파일이 없거나 JSON 한 줄이 깨졌거나 usage가 없는 페이로드는 0토큰이지 에러가 아니다. Antigravity는 `{}` 그대로 — 그쪽 `Stop` 응답에는 `decision`/`reason`밖에 없고, 사람이 보는 문구는 `"continue"`와 함께 오기 때문에(매 턴 에이전트를 다시 일하게 하는 후크가 된다) 그대로 둔다.
 
 후크는 어느 대화의 호출인지도 `.ctxmap/session`(`{id, agent, started}`)에 남긴다. 이 파일이 있으면 `usage.record()`가 각 줄에 `session`·`agent`를 더하고, 없거나 깨졌으면 둘 다 생략해 옛 로그도 그대로 읽힌다. `ctxmap usage`는 최신 세션 한 줄을, `--sessions`는 세션마다 호출 수·토큰 합계·시간 범위를 보여 준다.
 
