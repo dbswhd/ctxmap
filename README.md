@@ -30,7 +30,7 @@ An agent asked "where is `focus_payload` built, and what calls it?" does roughly
 - **`map`** — entry points, hub symbols, module sizes and recent commits in 1,200 tokens. Files you are editing come first, with their added/removed line counts.
 - **`focus`** — one symbol or one file: source, callers and callees at depth 1 with real snippets, mapped tests, git history, all inside 1,800 tokens.
 - **`find`** — a text search (ripgrep, `git grep`, or a plain Python scan) regrouped by symbol, so the hits arrive with their owners, callers, tests and two hops of downstream instead of as raw lines.
-- **`serve`** — the same three operations as MCP tools (`ctxmap_map`, `ctxmap_focus`, `ctxmap_find`) over stdio, no SDK dependency.
+- **`serve`** — the same three operations as MCP tools (`ctxmap_map`, `ctxmap_focus`, `ctxmap_find`) over stdio, no SDK dependency, plus `handoff_read` / `handoff_write` so a session that ends inside an MCP client still reads the last note and leaves its own.
 - **`ui`** — the pack the agent gets, in the browser: pick a symbol on the call graph and see its focus pack, token by token.
 - **`stats` / `usage`** — index counters plus how many tokens and milliseconds `map`/`focus`/`find` have actually spent, logged to `.ctxmap/usage.jsonl`; `usage --sessions` groups those calls by the agent conversation a hook recorded.
 - **`handoff`** — a session that is about to be cut short writes `docs/HANDOFF.md` (goal, done, next step, files, decisions, open questions, prohibitions). The next session reads it back with what changed since: staged, uncommitted, untracked and gone files, plus the one line that matters — is the "next step" the note names already in the tree?
@@ -308,7 +308,7 @@ The shell column is one `rg` plus the definition file and its three nearest call
 }
 ```
 
-`initialize`, `tools/list` and `tools/call` are the only methods implemented, which is enough for Claude Desktop, Cursor and other stdio clients. The `initialize` response carries a short `instructions` paragraph, because that is where an agent decides what to reach for: which questions belong to ctxmap, which ones `rg` and `Read` already answer, and that a body ctxmap returned once should not be opened again.
+`initialize`, `tools/list` and `tools/call` are the only methods implemented, which is enough for Claude Desktop, Cursor and other stdio clients. Five tools: `ctxmap_map` (root, budget), `ctxmap_focus` (target, root, budget), `ctxmap_find` (pattern, root, budget), and the handoff pair — `handoff_read` (root) returns the note plus what changed since it was written, `handoff_write` (root, goal, done, next_step, files, decided, open_items, forbid) writes it. A section you leave out keeps what the last session wrote, so an agent that only has two things to say about `다음 한 수` does not wipe the other five. The `initialize` response carries a short `instructions` paragraph, because that is where an agent decides what to reach for: which questions belong to ctxmap, which ones `rg` and `Read` already answer, and that a body ctxmap returned once should not be opened again.
 
 If you use the CLI without MCP, the same hint works in `CLAUDE.md`, `AGENTS.md` or `GEMINI.md`:
 

@@ -1,4 +1,8 @@
-"""Minimal MCP server over stdio: exposes ctxmap_map / ctxmap_focus / ctxmap_find as tools.
+"""Minimal MCP server over stdio: the three queries plus the handoff note as tools.
+
+`ctxmap_map` / `ctxmap_focus` / `ctxmap_find` answer the question; `handoff_read` /
+`handoff_write` are how a session that lives inside an MCP client (no shell to call
+`ctxmap handoff`) still paws the last note up and leaves its own behind.
 
 No SDK dependency on purpose - newline-delimited JSON-RPC 2.0 is enough for
 Claude Desktop, Cursor and the MCP "stdio" transport used by most agents.
@@ -9,7 +13,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import cli
+from . import cli, handoff
 
 PROTOCOL_VERSION = "2024-11-05"
 INSTRUCTIONS = (
@@ -22,7 +26,9 @@ INSTRUCTIONS = (
     "so do not open it again with Read, sed or grep. "
     "Use Read first for a single config or document. "
     "Use the text preview and diff for broader traces. "
-    "Other languages (Swift, Go, ...) are not indexed: read those directly."
+    "Other languages (Swift, Go, ...) are not indexed: read those directly. "
+    "`handoff_read` at session start (skip it when the hook injected the brief), "
+    "`handoff_write` before you stop."
 )
 
 TOOLS = [
@@ -63,7 +69,74 @@ TOOLS = [
             "required": ["pattern"],
         },
     },
+    {
+        "name": "handoff_read",
+        "description": (
+            "The note the last session left in docs/HANDOFF.md: its next step, and every file that "
+            "changed since it wrote that down. One line when there is no note."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"root": {"type": "string", "description": "repository root", "default": "."}},
+        },
+    },
+    {
+        "name": "handoff_write",
+        "description": (
+            "Write docs/HANDOFF.md before the session ends. A section you pass replaces that section; "
+            "a section you leave out keeps what the last session wrote."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "root": {"type": "string", "description": "repository root", "default": "."},
+                "goal": {"type": "string", "description": "목표: what this session set out to do"},
+                "done": {"type": "string", "description": "지금까지: what is actually finished"},
+                "next_step": {"type": "string", "description": "다음 한 수: the one next action"},
+                "files": {
+                    "anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}],
+                    "description": "건드린 파일: paths; omit it and git fills the list",
+                },
+                "decided": {"type": "string", "description": "정한 것: decisions the next session must not reopen"},
+                "open_items": {"type": "string", "description": "열린 것: questions still open"},
+                "forbid": {"type": "string", "description": "금지: what must not be touched"},
+            },
+        },
+    },
 ]
+
+# MCP argument name -> the section key `handoff.SECTIONS` defines.  The headings and
+# their order stay in handoff.py; these are only the names a tool call uses.
+_SECTION_ARGS: tuple[tuple[str, str], ...] = (
+    ("goal", "goal"),
+    ("done", "done"),
+    ("next_step", "next"),
+    ("files", "files"),
+    ("decided", "decided"),
+    ("open_items", "open"),
+    ("forbid", "never"),
+)
+
+
+def _cell(value) -> str:
+    """One argument -> one section body. A path list goes in one per line, which is
+    what `handoff.note_files` reads back out."""
+    if value is None:
+        return ""
+    if isinstance(value, (list, tuple)):
+        return "\n".join(str(v).strip() for v in value if str(v).strip())
+    return str(value).strip()
+
+
+def _note_body(args: dict) -> str:
+    """Only the sections the caller actually filled: `write_note` keeps the rest from
+    the note that is already there, so an omitted field can never erase it."""
+    blocks = []
+    for arg, key in _SECTION_ARGS:
+        body = _cell(args.get(arg))
+        if body:
+            blocks.append(f"## {handoff.HEADINGS[key]}\n{body}")
+    return "\n\n".join(blocks)
 
 
 def _call(name: str, args: dict) -> dict:
@@ -75,9 +148,35 @@ def _call(name: str, args: dict) -> dict:
     elif name == "ctxmap_find":
         res = cli._find_text(root, args["pattern"], int(args.get("budget", 1800)), 3, 3, False, "auto",
                              source="mcp")
+    elif name == "handoff_read":
+        # `render` already says "no note yet" or "not a git repo" in one line: an empty
+        # repository is an answer, not an error, so nothing here raises.
+        text = handoff.render(handoff.payload(root))
+        return {"content": [{"type": "text", "text": text.rstrip("\n")}], "isError": False}
+    elif name == "handoff_write":
+        note = handoff.write_note(root, _note_body(args))
+        if not note.get("written"):
+            return {"content": [{"type": "text", "text": f"ctxmap error: {note.get('error', 'could not write')}"}],
+                    "isError": True}
+        return {"content": [{"type": "text", "text": _written(note)}], "isError": False}
     else:
         raise ValueError(f"unknown tool {name}")
     return {"content": [{"type": "text", "text": res["text"]}], "isError": res.get("kind") == "missing"}
+
+
+def _written(note: dict) -> str:
+    """What went in, and which prompts are still blank - the last thing the agent can
+    still fix before it stops."""
+    step = " ".join((note.get("sections", {}).get("next") or "").split())
+    if len(step) > 80:
+        step = step[:77].rstrip() + "..."
+    baseline = f"baseline {note['baseline']}" if note.get("baseline") else "no git - baseline not recorded"
+    bits = [f"wrote {note['note']}", baseline]
+    if step:
+        bits.append(f"다음: {step}")
+    if note.get("blank"):
+        bits.append("blank: " + ", ".join(note["blank"]))
+    return " · ".join(bits)
 
 
 def _handle(req: dict) -> dict | None:
