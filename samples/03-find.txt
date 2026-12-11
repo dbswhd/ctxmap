@@ -1,56 +1,56 @@
-# ctxmap find · "handle" · 8 hits in 6 symbols · 3 files · git-grep
+# ctxmap find · "handle" · 8 hits in 6 symbols · 3 files · rg
 root /tmp/ctxmap-demo/tiny-service
 
 ## handle · tiny_service/service.py:9-13 · 1 hit (line 9)
 ```python
-    9| def handle(payload, store=None):
-   10|     store = store or Store()
-   11|     for key, value in decode_query(payload).items():
-   12|         store.upsert(key, value)
-   13|     return {key: store.get(key) for key in FIELDS}
+ 9| def handle(payload, store=None):
+10|     store = store or Store()
+11|     for key, value in decode_query(payload).items():
+12|         store.upsert(key, value)
+13|     return {key: store.get(key) for key in FIELDS}
 ```
 
 ## Callers of handle (1)
 ### report  tiny_service/reports.py:8 (call site)
 ```
-    5| 
-    6| 
-    7| def report(payload):
-    8|     return format_report(handle(payload))
+ 5| 
+ 6| 
+ 7| def report(payload):
+ 8|     return format_report(handle(payload))
 ```
 
 ## Tests (3 · 1-hop 2 · 3-hop 1)
 ### test_handle_stores_every_pair  tests/test_service.py:4-5
 ```
-    4| def test_handle_stores_every_pair():
-    5|     assert handle("name=a&count=2") == {"name": "a", "count": "2"}
+ 4| def test_handle_stores_every_pair():
+ 5|     assert handle("name=a&count=2") == {"name": "a", "count": "2"}
 ```
 ### test_handle_fills_missing_fields  tests/test_service.py:8-9
 ```
-    8| def test_handle_fills_missing_fields():
-    9|     assert handle("count=7") == {"name": None, "count": "7"}
+ 8| def test_handle_fills_missing_fields():
+ 9|     assert handle("count=7") == {"name": None, "count": "7"}
 ```
 ### test_run_reads_a_payload_file  tests/test_app.py:4-7  [via run]
 ```
-    4| def test_run_reads_a_payload_file(tmp_path):
-    5|     path = tmp_path / "payload.txt"
-    6|     path.write_text("name=a&count=2", encoding="utf-8")
-    7|     assert run(str(path)) == "name: a\ncount: 2"
+ 4| def test_run_reads_a_payload_file(tmp_path):
+ 5|     path = tmp_path / "payload.txt"
+ 6|     path.write_text("name=a&count=2", encoding="utf-8")
+ 7|     assert run(str(path)) == "name: a\ncount: 2"
 ```
 
 ## Downstream (2 hops, 2 body heads; class methods listed, not all called)
   → Store  tiny_service/store.py:4  (called at line 10)
   → decode_query  tiny_service/pairs.py:12  (called at line 11)
     ```python
-       12| def decode_query(text):
-       13|     return dict(decode_pair(part) for part in text.split("&") if part)
+    12| def decode_query(text):
+    13|     return dict(decode_pair(part) for part in text.split("&") if part)
     ```
     → decode_pair  tiny_service/pairs.py:16
   → Store.upsert  tiny_service/store.py:8  (called at line 12)
     ```python
-        8|     def upsert(self, key, value):
-        9|         self._items[key] = value
-       10|         return value
+     8|     def upsert(self, key, value):
+     9|         self._items[key] = value
+    10|         return value
     ```
   → Store.get  tiny_service/store.py:12  (called at line 13)
 
@@ -62,42 +62,42 @@ root /tmp/ctxmap-demo/tiny-service
 
 ## report · tiny_service/reports.py:7-8 · 1 hit (line 8)
 ```python
-    7| def report(payload):
-    8|     return format_report(handle(payload))
+ 7| def report(payload):
+ 8|     return format_report(handle(payload))
 ```
 
 ## Callers of report (1)
 ### run  tiny_service/app.py:8 (call site)
 ```
-    5| 
-    6| 
-    7| def run(path):
-    8|     return report(read_text(path))
+ 5| 
+ 6| 
+ 7| def run(path):
+ 8|     return report(read_text(path))
 ```
 
 ## Tests (1 · 2-hop 1)
 ### test_run_reads_a_payload_file  tests/test_app.py:4-7  [via run]
 ```
-    4| def test_run_reads_a_payload_file(tmp_path):
-    5|     path = tmp_path / "payload.txt"
-    6|     path.write_text("name=a&count=2", encoding="utf-8")
-    7|     assert run(str(path)) == "name: a\ncount: 2"
+ 4| def test_run_reads_a_payload_file(tmp_path):
+ 5|     path = tmp_path / "payload.txt"
+ 6|     path.write_text("name=a&count=2", encoding="utf-8")
+ 7|     assert run(str(path)) == "name: a\ncount: 2"
 ```
 
 ## tiny_service/reports.py · 1 hit (line 4)
 ```python
-    1| """Turn a payload into a report."""
-    2| 
-    3| from tiny_service.formatting import format_report
-    4| from tiny_service.service import handle
-    5| 
-    6| 
-    7| def report(payload):
-    8|     return format_report(handle(payload))
+ 1| """Turn a payload into a report."""
+ 2| 
+ 3| from tiny_service.formatting import format_report
+ 4| from tiny_service.service import handle
+ 5| 
+ 6| 
+ 7| def report(payload):
+ 8|     return format_report(handle(payload))
 ```
 
-[search] git-grep · 8 hits · 6 symbols / 3 files · 3 ms · 3 files with hits
-[index] incremental check 3.2ms · changed 0 · indexed 14 files / 26 symbols
+[search] rg · 8 hits · 6 symbols / 3 files · 15 scanned · 12ms
+[index] 2.3ms · changed 0 · 14 files / 26 symbols
 [more] 3 more: test_handle_stores_every_pair (tests/test_service.py:4, 2), test_handle_fills_missing_fields (tests/test_service.py:8, 2), tests/test_service.py (tests/test_service.py:1, 1)
 
-[tokens ~979 / 1,800 · tiktoken:cl100k_base]
+[tokens ~938 / 1,800 · tiktoken:cl100k_base]

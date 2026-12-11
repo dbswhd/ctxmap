@@ -1,5 +1,5 @@
 # ctxmap map · tiny-service · 14 files · 26 symbols · 70 edges
-root /tmp/ctxmap-demo/tiny-service · HEAD f4394ec feat: report formatting
+root /tmp/ctxmap-demo/tiny-service · HEAD ebf8121 feat: report formatting
 
 ## Entry points
   tiny_service/cli.py:6                          def main(argv=None)
@@ -12,11 +12,11 @@ root /tmp/ctxmap-demo/tiny-service · HEAD f4394ec feat: report formatting
   tests                    5 files    9 symbols     31 edges
 
 ## Recent commits
-  f4394ec 2026-12-11 feat: report formatting
+  ebf8121 2026-12-11 feat: report formatting
       tests/test_formatting.py, tests/test_store.py
-  e67d720 2026-12-11 init: tiny key=value service
+  03e314a 2026-12-11 init: tiny key=value service
       README.md, tests/test_app.py, tests/test_pairs.py …
 
-[index] incremental check 24.4ms · changed 14 · parse 19.3ms
+[index] incremental check 18.9ms · changed 14 · parse 14.9ms
 
-[tokens ~188 / 1,200 · tiktoken:cl100k_base]
+[tokens ~189 / 1,200 · tiktoken:cl100k_base]

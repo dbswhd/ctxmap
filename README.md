@@ -122,7 +122,7 @@ Every file gets one `module` symbol, which is the source of module-level calls a
 
 ```
 # ctxmap map · tiny-service · 14 files · 26 symbols · 70 edges
-root /tmp/ctxmap-demo/tiny-service · HEAD f4394ec feat: report formatting
+root /tmp/ctxmap-demo/tiny-service · HEAD ebf8121 feat: report formatting
 
 ## Entry points
   tiny_service/cli.py:6                          def main(argv=None)
@@ -134,9 +134,9 @@ root /tmp/ctxmap-demo/tiny-service · HEAD f4394ec feat: report formatting
   tiny_service             9 files   17 symbols     39 edges
   tests                    5 files    9 symbols     31 edges
 
-[index] incremental check 24.4ms · changed 14 · parse 19.3ms
+[index] incremental check 18.9ms · changed 14 · parse 14.9ms
 
-[tokens ~188 / 1,200 · tiktoken:cl100k_base]
+[tokens ~189 / 1,200 · tiktoken:cl100k_base]
 ```
 
 `ctxmap focus handle` on the same service (`samples/02-focus.txt`, cut here):
@@ -146,27 +146,27 @@ root /tmp/ctxmap-demo/tiny-service · HEAD f4394ec feat: report formatting
 
 ## Source
 ```python
-    9| def handle(payload, store=None):
-   10|     store = store or Store()
-   11|     for key, value in decode_query(payload).items():
-   12|         store.upsert(key, value)
-   13|     return {key: store.get(key) for key in FIELDS}
+ 9| def handle(payload, store=None):
+10|     store = store or Store()
+11|     for key, value in decode_query(payload).items():
+12|         store.upsert(key, value)
+13|     return {key: store.get(key) for key in FIELDS}
 ```
 
 ## Callers (1)
 ### report  tiny_service/reports.py:8 (call site)
 ```
-    8|     return format_report(handle(payload))
+ 8|     return format_report(handle(payload))
 ```
 
 ## Tests (3 · 1-hop 2 · 3-hop 1)
 ### test_handle_stores_every_pair  tests/test_service.py:4-5
 ```python
-    4| def test_handle_stores_every_pair():
-    5|     assert handle("name=a&count=2") == {"name": "a", "count": "2"}
+ 4| def test_handle_stores_every_pair():
+ 5|     assert handle("name=a&count=2") == {"name": "a", "count": "2"}
 ```
 
-[tokens ~850 / 1,800 · tiktoken:cl100k_base]
+[tokens ~792 / 1,800 · tiktoken:cl100k_base]
 ````
 
 Three things to notice in the second output. Callers arrive as the call site, not the whole file. Tests are one hop from the symbol (`1-hop`) and then through one calling function (`3-hop`). The last line always states the token count against the budget, and when the pack was cut short it says which sections were dropped — trimming is never silent.

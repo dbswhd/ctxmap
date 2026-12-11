@@ -124,7 +124,7 @@ meta(key, value)                                                      -- 엔트�
 
 ```
 # ctxmap map · tiny-service · 14 files · 26 symbols · 70 edges
-root /tmp/ctxmap-demo/tiny-service · HEAD f4394ec feat: report formatting
+root /tmp/ctxmap-demo/tiny-service · HEAD ebf8121 feat: report formatting
 
 ## Entry points
   tiny_service/cli.py:6                          def main(argv=None)
@@ -136,9 +136,9 @@ root /tmp/ctxmap-demo/tiny-service · HEAD f4394ec feat: report formatting
   tiny_service             9 files   17 symbols     39 edges
   tests                    5 files    9 symbols     31 edges
 
-[index] incremental check 24.4ms · changed 14 · parse 19.3ms
+[index] incremental check 18.9ms · changed 14 · parse 14.9ms
 
-[tokens ~188 / 1,200 · tiktoken:cl100k_base]
+[tokens ~189 / 1,200 · tiktoken:cl100k_base]
 ```
 
 같은 서비스에서 `ctxmap focus handle`(`samples/02-focus.txt`, 중간 생략):
@@ -148,27 +148,27 @@ root /tmp/ctxmap-demo/tiny-service · HEAD f4394ec feat: report formatting
 
 ## Source
 ```python
-    9| def handle(payload, store=None):
-   10|     store = store or Store()
-   11|     for key, value in decode_query(payload).items():
-   12|         store.upsert(key, value)
-   13|     return {key: store.get(key) for key in FIELDS}
+ 9| def handle(payload, store=None):
+10|     store = store or Store()
+11|     for key, value in decode_query(payload).items():
+12|         store.upsert(key, value)
+13|     return {key: store.get(key) for key in FIELDS}
 ```
 
 ## Callers (1)
 ### report  tiny_service/reports.py:8 (call site)
 ```
-    8|     return format_report(handle(payload))
+ 8|     return format_report(handle(payload))
 ```
 
 ## Tests (3 · 1-hop 2 · 3-hop 1)
 ### test_handle_stores_every_pair  tests/test_service.py:4-5
 ```python
-    4| def test_handle_stores_every_pair():
-    5|     assert handle("name=a&count=2") == {"name": "a", "count": "2"}
+ 4| def test_handle_stores_every_pair():
+ 5|     assert handle("name=a&count=2") == {"name": "a", "count": "2"}
 ```
 
-[tokens ~850 / 1,800 · tiktoken:cl100k_base]
+[tokens ~792 / 1,800 · tiktoken:cl100k_base]
 ````
 
 읽을 곳이 셋이다. 호출자는 파일이 아니라 **호출 줄**로 온다. 테스트는 대상 심볼을 직접 부르는 것(`1-hop`)과 그 심볼을 부르는 함수를 거치는 것(`3-hop`)으로 나뉜다. 마지막 줄은 항상 예산 대비 토큰을 적고, 잘렸으면 어느 섹션이 빠졌는지 말한다 — 조용히 자르지 않는다.
