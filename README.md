@@ -17,7 +17,7 @@ It does not hand an agent whole files. For a question about a symbol it returns 
 
 An agent asked "where is `focus_payload` built, and what calls it?" does roughly this:
 
-1. `rg -n focus_payload` → 17 hits in 9 files.
+1. `rg -n focus_payload` → 27 hits across 10 files, most of them in docs and tests.
 2. Reads the file with the definition, then three files that call it.
 3. Reads a fourth because one caller's neighbour turned out to matter.
 4. By then most of the context is spent on imports, docstrings and code that has nothing to do with the question.
@@ -26,7 +26,7 @@ An agent asked "where is `focus_payload` built, and what calls it?" does roughly
 
 ## What it does
 
-- **Incremental index.** `.ctxmap/index.db` holds files, symbols and edges (calls, imports, inherits, tests). A query compares `mtime_ns` and `size` against the index and reparses only what changed — a 25 ms check on the repository below. Newly created files count as soon as they are saved, `git add` not required, while `.gitignore` is still honoured.
+- **Incremental index.** `.ctxmap/index.db` holds files, symbols and edges (calls, imports, inherits, tests). A query compares `mtime_ns` and `size` against the index and reparses only what changed — a 27 ms check on the repository below. Newly created files count as soon as they are saved, `git add` not required, while `.gitignore` is still honoured.
 - **`map`** — entry points, hub symbols, module sizes and recent commits in 1,200 tokens. Files you are editing come first, with their added/removed line counts.
 - **`focus`** — one symbol or one file: source, callers and callees at depth 1 with real snippets, mapped tests, git history, all inside 1,800 tokens.
 - **`find`** — a text search (ripgrep, `git grep`, or a plain Python scan) regrouped by symbol, so the hits arrive with their owners, callers, tests and two hops of downstream instead of as raw lines.
@@ -244,13 +244,13 @@ The graph takes hub symbols and files you are editing as seeds, then grows to 18
 ## Development
 
 ```bash
-.venv/bin/python -m pytest tests -q          # 96 tests
+.venv/bin/python -m pytest tests -q          # 100 tests
 .venv/bin/python bench.py .                  # the numbers above
 python samples/make_samples.py               # regenerate samples/ from a throwaway demo project
 python docs/make_preview.py --root .         # regenerate the two images above
 ```
 
-`docs/make_preview.py` draws the pictures from `ctxmap.ui.graph()` with the viewer's own force simulation and palette, so they can be reproduced from the index without a browser.
+`docs/make_preview.py` draws the pictures from `ctxmap.ui.graph()` with the viewer's own force simulation, label and arrowhead rules, and palette, so they can be reproduced from the index without a browser.
 
 ```
 ctxmap/
@@ -265,7 +265,7 @@ ctxmap/
   ctxmap/mcp_server.py    MCP over stdio
   ctxmap/ui.py            read-only HTTP viewer
   ctxmap/ui_static/       viewer assets, packaged with the module
-  tests/                  pytest, 96 tests
+  tests/                  pytest, 100 tests
   samples/                real output from a demo project, plus the script that makes it
   docs/                   preview images and the script that draws them
   bench.py                measurement script

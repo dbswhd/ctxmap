@@ -17,7 +17,7 @@
 
 에이전트가 "`focus_payload`는 어디서 만들어지고 누가 부르나"를 확인하는 보통의 경로는 이렇다.
 
-1. `rg -n focus_payload` → 17줄, 9개 파일.
+1. `rg -n focus_payload` → 10개 파일에 27줄, 그중 대부분은 문서와 테스트.
 2. 정의가 있는 파일을 읽고, 부르는 파일 세 개를 더 읽는다.
 3. 호출자 중 하나의 이웃이 궁금해서 네 번째 파일을 읽는다.
 4. 그때쯤 컨텍스트의 대부분이 import문과 docstring, 질문과 무관한 코드로 나가 있다.
@@ -208,7 +208,7 @@ root /tmp/ctxmap-demo/tiny-service · HEAD f4394ec feat: report formatting
 
 셸 쪽은 `rg` 한 번에 정의 파일과 가장 가까운 호출자 세 개를 통째로 읽은 값이다(검색이 가리킨 파일보다는 적다). ctxmap 쪽은 기본 예산으로 한 번 실행한 값이다. **벽시계 시간은 이 도구의 자랑이 아니다** — 셸 경로가 약 80 ms, ctxmap이 430 ms다. CLI 프로세스를 새로 띄울 때마다 tiktoken 임포트(약 0.3초)를 다시 내기 때문이고, MCP 서버처럼 오래 떠 있는 프로세스에서는 한 번만 낸다. 차이는 왕복 네 번과 대략 열 배의 토큰이다.
 
-`find`는 같은 저장소에서 `ctxmap find budget --root .` → 히트 117개가 17개 파일에 걸쳐 심볼 단위로 묶여 1,945토큰에 나왔다. 117줄을 그대로 보는 대신 호출자·테스트·다운스트림이 함께 온다.
+`find`는 같은 저장소에서 `ctxmap find budget --root .` → 히트 123개가 18개 파일에 걸쳐 심볼 단위로 묶여 1,945토큰에 나왔다. 123줄을 그대로 보는 대신 호출자·테스트·다운스트림이 함께 온다.
 
 `samples/`의 출력 예시는 `python samples/make_samples.py`가 임시 디렉터리에 만드는 작은 데모 프로젝트(`tiny-service`)에서 뽑는다. 저장소 이름과 파일 경로는 모두 이 데모의 것이다.
 
@@ -389,13 +389,13 @@ source(대상 본문)  >  callers/callees(깊이 1, 실제 스니펫)  >  tests 
 ## 개발
 
 ```bash
-.venv/bin/python -m pytest tests -q          # 96개
+.venv/bin/python -m pytest tests -q          # 100개
 .venv/bin/python bench.py .                  # 위 실측 수치
 python samples/make_samples.py               # samples/ 재생성
 python docs/make_preview.py --root .         # 미리보기 이미지 2장 재생성
 ```
 
-`docs/make_preview.py`는 `ctxmap.ui.graph()`가 주는 데이터를 뷰어와 같은 힘 기반 배치·같은 색으로 그린다. 브라우저 없이 색인에서 바로 재현된다.
+`docs/make_preview.py`는 `ctxmap.ui.graph()`가 주는 데이터를 뷰어와 같은 힘 기반 배치, 같은 이름표·화살표 규칙, 같은 색으로 그린다. 브라우저 없이 색인에서 바로 재현된다.
 
 ```
 ctxmap/
@@ -412,7 +412,7 @@ ctxmap/
   ctxmap/mcp_server.py    stdio JSON-RPC MCP 서버 (map/focus/find) + `instructions`
   ctxmap/ui.py            `ctxmap ui`: 읽기 전용 HTTP 뷰어(색인 펼치기·노드 고르기)
   ctxmap/ui_static/       뷰어 정적 자산 ctxmap.js·ctxmap.css (패키지에 포함)
-  tests/                  pytest 96개 (증분·tests 엣지·예산·추출·MCP·find·백엔드·미추적·작업트리·downstream 본문·유틸 필터·사용 기록·UI)
+  tests/                  pytest 100개 (증분·tests 엣지·예산·추출·MCP·find·백엔드·미추적·작업트리·downstream 본문·유틸 필터·사용 기록·UI)
   bench.py                실측 스크립트
   samples/                데모 프로젝트에서 뽑은 실제 출력 3개 + 재생성 스크립트
   docs/                   미리보기 이미지 2장 + 재생성 스크립트
