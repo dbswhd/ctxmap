@@ -85,12 +85,17 @@ When a multi-file trace leads to a text file without a symbol pack, `ctxmap focu
 | `--root` | repository root (default `.`) |
 | `--budget` | token budget: 1,200 for `map`, 1,800 for `focus` and `find` |
 | `--max-callers` / `--max-callees` | how many neighbours come as snippets (default 6) |
+| `--relations` | symbol caller/test locations and callee names only (256 tokens by default, MCP `relations: true`) |
 | `--show-hidden` | list unverified name-only caller candidates separately in `focus` (MCP `show_hidden: true`, off by default) |
 | `--max-symbols` | how many matching symbols `find` expands (default 3) |
 | `--backend` | `find` search backend: `auto` / `rg` / `git` / `python` |
 | `-i` | `find` case-insensitive even when the pattern has capitals |
 | `--full` | rebuild the index from scratch |
 | `--json` | structured output: text, token count, what was trimmed, index counters |
+
+Use `ctxmap focus focus_payload --relations` for locations. This mode skips source snippets and Git history. If the requested locations are present, a dropped optional section needs no retry. Regular `focus` keeps its 1,800-token default and skips Git history when there is too little room for an entry.
+
+The MCP server reuses path classification when the last root and file list match. It checks Git membership and file metadata on every request, including untracked and ignored file changes. See the [Django measurements and reproduction steps](docs/benchmark.md#django-521).
 
 `CTXMAP_TOKENIZER=chars` skips the tiktoken import (about 0.3 s) and uses the heuristic. `CTXMAP_NO_LOG=1` stops writing the usage log.
 

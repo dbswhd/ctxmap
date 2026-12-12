@@ -19,6 +19,7 @@ import sqlite3
 import stat
 import subprocess
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 from . import langs
@@ -232,7 +233,52 @@ def _link_tests(conn: sqlite3.Connection) -> int:
     return cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
 
 
-def update(root: str | os.PathLike, conn: sqlite3.Connection, full: bool = False) -> dict:
+class UpdateSession:
+    """Reuse only path computations for the last listing, never filesystem or DB state."""
+
+    def __init__(self) -> None:
+        self._last: tuple[Path, list[str], list[tuple[str, Path, Path]]] | None = None
+
+    def sources(self, root: Path) -> Iterator[tuple[str, os.stat_result]]:
+        files = tracked_files(root)
+        last = self._last
+        if last is not None and last[0] == root and last[1] == files:
+            paths = last[2]
+        else:
+            paths = []
+            for rel in files:
+                if langs.detect_lang(rel) and not vendored(rel):
+                    path = root / rel
+                    if path.is_relative_to(root) and ".." not in path.parts:
+                        paths.append((rel, path, path.parent))
+            self._last = (root, files, paths)
+
+        # Validate shared ancestors once per scan. The final component is never
+        # followed, and update() rechecks the entire path before reading bytes.
+        safe = {root: True}
+        for rel, path, parent in paths:
+            try:
+                if parent not in safe:
+                    pending = []
+                    ancestor = parent
+                    while ancestor not in safe:
+                        pending.append(ancestor)
+                        ancestor = ancestor.parent
+                    valid = safe[ancestor]
+                    for directory in reversed(pending):
+                        valid = valid and stat.S_ISDIR(directory.lstat().st_mode)
+                        safe[directory] = valid
+                if not safe[parent]:
+                    continue
+                st = path.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if stat.S_ISREG(st.st_mode):
+                yield rel, st
+
+
+def update(root: str | os.PathLike, conn: sqlite3.Connection, full: bool = False, *,
+           session: UpdateSession | None = None) -> dict:
     """Bring the index up to date.  Params: full=True rebuilds everything."""
     t0 = time.perf_counter()
     root = Path(root).resolve()
@@ -247,17 +293,12 @@ def update(root: str | os.PathLike, conn: sqlite3.Connection, full: bool = False
         conn.execute("DELETE FROM files")
         conn.execute("DELETE FROM sqlite_sequence WHERE name='symbols'")
 
-    tracked = [p for p in tracked_files(root) if langs.detect_lang(p) and not vendored(p)]
     known = {r["path"]: (r["mtime_ns"], r["size"]) for r in conn.execute("SELECT path, mtime_ns, size FROM files")}
 
     changed: list[str] = []
     stats: dict[str, int] = {}
     tracked_set: set[str] = set()
-    for rel in tracked:
-        try:
-            st = source_stat(root, rel)
-        except OSError:  # tracked but gone from disk -> treat as removed
-            continue
+    for rel, st in (session or UpdateSession()).sources(root):
         tracked_set.add(rel)
         if known.get(rel) != (st.st_mtime_ns, st.st_size):
             changed.append(rel)

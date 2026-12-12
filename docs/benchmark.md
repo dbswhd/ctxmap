@@ -19,9 +19,11 @@ The second task includes an unrelated definition in `other.py`. The third
 uses a relative import with an alias. These tiny examples exercise specific
 failure modes and do not estimate performance across real projects.
 
-- **focus** reads the rendered Callers and Tests headings and entries at a
-  256-token budget. If trimmed, it retries at 1,800 and grades the final
-  response. Both responses count toward cost.
+- **focus** requests `--relations` with a 256-token budget. Only an omitted
+  or truncated Callers or Tests section triggers a retry at 1,800. Losing
+  callees alone never triggers one. The last response is graded. All
+  responses count toward cost. The decision uses section metadata, never
+  the answer key.
 - **rg** searches whole words, follows explicit import aliases and searches
   caller names up to three hops. Each matching call gets a two-line read
   covering its function header and call. This relies on the fixture layout.
@@ -42,7 +44,7 @@ failure modes and do not estimate performance across real projects.
   all follow-ups, using the reported tokenizer. Inputs and protocol overhead
   are excluded. Scores and token counts use the first pass. Wall-clock p95
   uses nearest rank across 30 task runs per method (10 per target), including
-  follow-ups. The focus path uses an open connection, an existing index and
+  follow-ups. The focus path uses an open connection, an existing index, a shared path cache and
   an incremental check per query. The rg path includes subprocess startup and
   local reads. Both include result extraction. Setup, scoring and migration runs are excluded.
   Timing, temporary paths and index status text can vary between runs.
@@ -55,3 +57,47 @@ denominator sums tokens in the definition file and every distinct file
 with a call or test edge to the same name. This includes unrelated or hidden
 matches and may omit other context such as callees. It cannot predict
 savings over selective searches. Use `--quality` for the latter comparison.
+
+## Django 5.2.1
+
+On 2026-12-12, a local macOS run used [Django 5.2.1](https://github.com/django/django/tree/bc833e8883db4a333a6485d91637b78c85e2b13b)
+at depth 1. The index contained 2,865 files, 40,854 symbols and 240,743
+edges. The initial build took 8.11 seconds and is excluded below. The
+baseline was ctxmap `5ff9bae`.
+
+| Method | Median ms | P95 ms | Mean output tokens | Exact caller sets |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline MCP focus | 414.29 | 1,564.51 | 1,229 | 40/40 |
+| Updated MCP focus | 188.30 | 328.92 | 1,229 | 40/40 |
+| Updated MCP focus with relations | 167.90 | 487.73 | 159 | 40/40 |
+| rg raw matches | 43.84 | 203.22 | 81.2 | coverage only |
+
+Each method ran ten rounds of four queries in randomized order. The
+targets were `smart_split`, `unescape_string_literal`, `escapejs` and `flatatt`.
+These are four distinct, low-fanout Python functions with seven direct
+production call sites in total. The script checks exact file and line sets
+from the Callers section. It does not grade test selection or callees.
+All 40 raw rg responses included the expected lines along with other
+matches such as definitions and doctests. The rg run only searches Python
+files under django/. No interpretation, follow-up reads or test discovery
+is charged to rg.
+
+Both MCP processes use the same prebuilt index with an unchanged checkout.
+Timing includes stdio, incremental checks and rendering. Server startup,
+warmup, scoring and external token counting are excluded. The two updated
+modes share one process. Tokens count just the returned text with cl100k_base.
+P95 uses nearest rank. The relations mode reduced mean output by 87% and
+median time by 59% against baseline. Its P95 was higher than updated full
+focus in this sample. Host load, Git file enumeration and filesystem latency
+can dominate the tail. These measurements do not establish an advantage
+over raw searches or predict other workloads.
+
+From the ctxmap checkout with its dependencies, tiktoken, git and rg installed:
+
+```sh
+work=$(mktemp -d)
+git clone --depth 1 --branch 5.2.1 https://github.com/django/django.git "$work/django"
+mkdir "$work/baseline"
+git archive 5ff9bae | tar -x -C "$work/baseline"
+.venv/bin/python docs/bench_django.py "$work/django" "$work/baseline" --rounds 10
+```

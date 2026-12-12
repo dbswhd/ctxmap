@@ -185,3 +185,50 @@ def test_viewer_reads_an_index_from_before_the_member_column(tmp_path):
     assert ("f", "g") in names
     conn = store.connect(tmp_path)  # the writer adds the column back
     assert "member" in {r[1] for r in conn.execute("PRAGMA table_info(edges)")}
+
+
+def test_session_reuses_classification_but_checks_files_and_db(indexed, monkeypatch):
+    repo, conn, _ = indexed
+    session = store.UpdateSession()
+    store.update(repo, conn, session=session)
+    with monkeypatch.context() as patch:
+        patch.setattr(langs, "detect_lang", lambda path: pytest.fail(f"reclassified {path}"))
+        assert store.update(repo, conn, session=session)["changed"] == 0
+
+    path = write(repo, "app/other.py", "def replacement(): pass\n")
+    assert store.update(repo, conn, session=session)["modified"] == 1
+    assert _names(conn, "app/other.py") == {"replacement"}
+
+    with store.connect(repo) as other:
+        path.unlink()
+        store.update(repo, other)
+    assert not _names(conn, "app/other.py")
+    write(repo, "app/other.py", "def restored(): pass\n")
+    assert store.update(repo, conn, session=session)["added"] == 1
+    assert _names(conn, "app/other.py") == {"restored"}
+    path.unlink()
+    assert store.update(repo, conn, session=session)["removed"] == 1
+
+
+def test_session_rechecks_directory_symlinks(indexed, tmp_path):
+    repo, conn, _ = indexed
+    session = store.UpdateSession()
+    store.update(repo, conn, session=session)
+    directory = repo / "app"
+    moved = directory.rename(tmp_path / "outside")
+    directory.symlink_to(moved, target_is_directory=True)
+    assert store.update(repo, conn, session=session)["removed"] == 4
+    assert not _names(conn, "app/core.py")
+    directory.unlink()
+    moved.rename(directory)
+    assert store.update(repo, conn, session=session)["added"] == 4
+
+
+def test_session_distinguishes_roots_with_identical_listings(tmp_path):
+    session = store.UpdateSession()
+    for name in ("first", "second"):
+        root = tmp_path / name
+        write(root, "main.py", f"def {name}(): pass\n")
+        with store.connect(root) as conn:
+            store.update(root, conn, session=session)
+            assert _names(conn, "main.py") == {name}

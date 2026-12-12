@@ -188,14 +188,15 @@ GOLD = {
 }
 
 
-def focus_task(root, conn, target):
+def focus_task(root, conn, target, *, session=None):
     costs = []
     for budget in (256, 1800):
-        check = store.update(root, conn)
-        payload = query.focus_payload(root, conn, target, check, budget=budget)
+        check = store.update(root, conn, session=session)
+        payload = query.focus_payload(root, conn, target, check, budget=budget, relations=True)
         result = render.fit(payload, budget)
         costs.append(result["tokens"])
-        if not result["trimmed"]:
+        # This task asks for callers and tests only. Extra callee detail cannot change the answer.
+        if not any(t.split("(")[0] in {"callers", "tests"} for t in result["trimmed"]):
             break
     callers, tests = set(), set()
     section = ""
@@ -309,12 +310,13 @@ def quality(repeats=10):
         report = {"tokenizer": render.tokenizer_name(), "repeats": repeats}
         with closing(store.connect(root)) as conn:
             store.update(root, conn, full=True)
+            session = store.UpdateSession()
             for method in ("focus", "rg"):
                 elapsed, tasks = [], {}
                 for name, expected in GOLD.items():
                     for run in range(repeats):
                         start = time.perf_counter()
-                        observed = (focus_task(root, conn, name) if method == "focus"
+                        observed = (focus_task(root, conn, name, session=session) if method == "focus"
                                     else rg_task(root, name))
                         elapsed.append((time.perf_counter() - start) * 1000)
                         if run == 0:
