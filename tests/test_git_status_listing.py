@@ -40,7 +40,8 @@ def check(repo, listing, monkeypatch, mode):
         patch.setattr(subprocess, "run", record)
         got = listing(repo)
     assert got == store.tracked_files(repo)
-    assert ("full" if any("ls-files" in c for c in calls) else "reuse") == mode
+    listed = [c for c in calls if "ls-files" in c]
+    assert ("reuse" if not listed else "dirs" if all("--" in c for c in listed) else "full") == mode
     return got
 
 
@@ -70,6 +71,41 @@ def staged(repo, _):
     _git(repo, "add", "app/new.py")
 
 
+def staged_delete_kept_on_disk(repo, _):
+    _git(repo, "rm", "-q", "-r", "--cached", "a")
+
+
+def staged_moves_and_deletes(repo, _):
+    _git(repo, "mv", "app/core.py", "app/zzz.py")
+    _git(repo, "rm", "-q", "app/other.py")
+    write(repo, "0-first.py", "")
+    write(repo, "app-x.py", "")  # sorts before "app/" in byte order
+    _git(repo, "add", "0-first.py", "app-x.py")
+
+
+def odd_directories(repo, _):
+    write(repo, "[x] */\n.py", "")
+    write(repo, ":(top)/n.py", "")
+    write(repo, "fresh/deep/er.py", "")
+    write(repo, "fresh/.gitignore", "skip.py\n")
+    write(repo, "fresh/skip.py", "")
+    write(repo, "zz-loose.py", "")
+
+
+def nested_repository(repo, _):
+    write(repo, "vendor-repo/inner.py", "")
+    _git(repo / "vendor-repo", "init", "-q")
+    write(repo, "fresh/sub/inner.py", "")
+    _git(repo / "fresh/sub", "init", "-q")
+
+
+def submodule(repo, tmp):
+    write(tmp, "lib/lib.py", "")
+    _git(tmp / "lib", "init", "-q")
+    commit(tmp / "lib")
+    _git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(tmp / "lib"), "lib")
+
+
 def ignored(repo, _):
     write(repo, "hide.py", "")
 
@@ -82,6 +118,23 @@ def forced(repo, _):
 def intent_to_add(repo, _):
     write(repo, "app/new.py", "")
     _git(repo, "add", "-N", "app/new.py")
+
+
+def readded_as_intent(repo, _):
+    _git(repo, "rm", "-q", "--cached", "app/core.py")
+    _git(repo, "add", "-N", "app/core.py")
+
+
+def modify_delete_conflict(repo, _):
+    _git(repo, "checkout", "-qb", "side")
+    write(repo, "app/core.py", "side = 1\n")
+    commit(repo)
+    _git(repo, "checkout", "-q", "-")
+    _git(repo, "rm", "-q", "app/core.py")
+    _git(repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "gone")
+    merge = subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t",
+                            "merge", "-q", "side"], capture_output=True)
+    assert merge.returncode
 
 
 def removed_from_index(repo, _):
@@ -117,10 +170,11 @@ def directory_to_symlink(repo, tmp):
 
 @pytest.mark.parametrize("change, mode", [
     (lambda *_: None, "reuse"), (edit, "reuse"), (delete, "reuse"), (odd_names, "reuse"),
-    (deep_file, "reuse"), (new_directory, "full"), (staged, "full"), (ignored, "reuse"),
-    (forced, "full"), (intent_to_add, "full"), (removed_from_index, "full"), (nested_ignore, "reuse"),
-    (info_exclude, "reuse"), (external_excludes, "reuse"), (file_to_symlink, "full"),
-    (directory_to_symlink, "reuse"),
+    (deep_file, "reuse"), (new_directory, "dirs"), (staged, "reuse"), (ignored, "reuse"),
+    (forced, "reuse"), (intent_to_add, "reuse"), (removed_from_index, "reuse"), (nested_ignore, "reuse"),
+    (info_exclude, "reuse"), (external_excludes, "reuse"), (file_to_symlink, "reuse"),
+    (directory_to_symlink, "reuse"), (staged_delete_kept_on_disk, "dirs"), (staged_moves_and_deletes, "reuse"),
+    (readded_as_intent, "reuse"), (modify_delete_conflict, "reuse"), (odd_directories, "dirs"), (nested_repository, "dirs"), (submodule, "reuse"),
 ])
 def test_matches_ls_files(primed, tmp_path, monkeypatch, change, mode):
     repo, listing = primed
@@ -154,7 +208,7 @@ def test_follows_commits_branches_resets_and_conflicts(primed, monkeypatch):
     merge = subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t",
                             "merge", "-q", "side"], capture_output=True)
     assert merge.returncode
-    check(repo, listing, monkeypatch, "full")
+    check(repo, listing, monkeypatch, "reuse")
     _git(repo, "reset", "-q", "--hard", start)
     check(repo, listing, monkeypatch, "reuse")
 

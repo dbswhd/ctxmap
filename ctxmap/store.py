@@ -250,7 +250,6 @@ def _list_files(root: Path) -> list[str]:
 _STATUS = ("--no-optional-locks", "--no-replace-objects", "-c", "core.fsmonitor=false", "status",
            "--porcelain=v2", "-z", "--branch", "--no-ahead-behind", "--untracked-files=normal",
            "--no-renames", "--ignore-submodules=none")
-_UNSTAGED = (b"1 .M N... ", b"1 .D N... ")  # edits and deletions leave the path list as committed
 _OID = re.compile(rb"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
 
@@ -269,14 +268,15 @@ def _plain_worktree(root: Path) -> bool:
 class GitStatusListing:
     """`tracked_files` from the HEAD commit's tree plus this request's `git status`.
 
-    Only that tree is kept between requests. Whatever status cannot vouch for
-    (staged or conflicted entries, a collapsed untracked directory, an error)
-    goes back to `git ls-files`, and so does the first request for a root.
+    Only that tree is kept between requests. The index is that tree plus and minus
+    what status reports as staged, and a collapsed untracked directory is listed on
+    its own. An unknown record or an error goes back to `git ls-files`, and so does
+    the first request for a root.
     """
 
     def __init__(self) -> None:
         self._root: Path | None = None
-        self._tree: tuple[bytes, tuple[str, ...]] | None = None
+        self._tree: tuple[bytes, list[bytes], tuple[str, ...]] | None = None
 
     def __call__(self, root: Path) -> list[str]:
         if root != self._root:
@@ -291,21 +291,39 @@ class GitStatusListing:
         return tracked_files(root)
 
     def _from_status(self, root: Path) -> list[str] | None:
-        oid, untracked = b"", []
+        oid, untracked, added, deleted, dirs = b"", [], set(), set(), []
         for record in _git(root, *_STATUS).split(b"\0"):
             if record.startswith(b"# branch.oid "):
                 oid = record.removeprefix(b"# branch.oid ")
-            elif record.startswith(b"? ") and not record.endswith(b"/"):
-                untracked.append(record[2:])
-            elif record and not record.startswith((b"# ", *_UNSTAGED)):
+            elif record.startswith(b"? "):
+                (dirs if record.endswith(b"/") else untracked).append(record[2:])
+            elif record.startswith(b"1 "):  # 1 XY sub mH mI mW hH hI path
+                fields = record.split(b" ", 8)
+                xy, head_mode, path = fields[1], fields[3], fields[8]
+                if xy.endswith(b"A"):  # intent-to-add: in the index whatever X says
+                    added.add(path)
+                elif xy.startswith(b"D"):
+                    deleted.add(path)
+                elif head_mode == b"000000":  # staged add
+                    added.add(path)
+            elif record.startswith(b"u "):  # a conflicted path is in the index
+                added.add(record.split(b" ", 10)[10])
+            elif record and not record.startswith(b"# "):
                 return None
         if not _OID.fullmatch(oid):  # "(initial)" before the first commit
             return None
         if self._tree is None or self._tree[0] != oid:
             raw = _git(root, "--no-replace-objects", "ls-tree", "--full-tree", "-rz", "--name-only", oid.decode())
-            self._tree = oid, _indexable(raw.split(b"\0"))
+            paths = raw.split(b"\0")
+            self._tree = oid, paths, _indexable(paths)
+        if dirs:  # status names only the directory; list just those
+            raw = _git(root, "--literal-pathspecs", "ls-files", "-z", "--others", "--exclude-standard", "--", *dirs)
+            untracked += filter(None, raw.split(b"\0"))
+        tracked = self._tree[2]
+        if added or deleted:  # byte order is the index's order
+            tracked = _indexable(sorted((set(self._tree[1]) | added) - deleted))
         # ls-files prints untracked paths before the index, so keep that order.
-        return list(dict.fromkeys((*_indexable(untracked), *self._tree[1])))
+        return list(dict.fromkeys((*_indexable(sorted(untracked)), *tracked)))
 
 
 def _link_tests(conn: sqlite3.Connection) -> int:
@@ -330,6 +348,50 @@ def _link_tests(conn: sqlite3.Connection) -> int:
         (*tests, *tests),
     )
     return cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+
+
+def _defined_outside_tests(conn: sqlite3.Connection, name: str, below: int | None = None) -> bool:
+    """Is there a definition of `name` outside test files (optionally only rows older than `below`)?"""
+    sql = "SELECT file FROM symbols WHERE name=?" + ("" if below is None else " AND id<?")
+    args = (name,) if below is None else (name, below)
+    return any(not langs.is_test_path(r[0]) for r in conn.execute(sql, args))
+
+
+def _relink_tests(conn: sqlite3.Connection, changed_tests: list[str], old_names: set[str],
+                  new_names: set[str], first_id: int) -> tuple[int, int]:
+    """`_link_tests` for what this update touched -> (rows added, rows removed).
+
+    `old_names` / `new_names` are the names defined by the changed non-test files before
+    and after. Rows from unchanged test files move only when a name starts or stops
+    having a definition outside tests.
+    """
+    removed = added = 0
+    gone = [(n,) for n in old_names if not _defined_outside_tests(conn, n)]
+    if gone:
+        removed = conn.executemany("DELETE FROM edges WHERE dst_name=? AND kind='tests'", gone).rowcount
+    rows: list[tuple[int, str, int]] = []
+    for name in new_names - old_names:
+        if not _defined_outside_tests(conn, name, below=first_id):  # it had none until now
+            rows += [
+                (r[0], name, r[1]) for r in conn.execute(
+                    "SELECT e.src_id, e.line, s.file FROM edges e JOIN symbols s ON s.id=e.src_id"
+                    " WHERE e.dst_name=? AND e.kind IN ('calls','imports')", (name,))
+                if langs.is_test_path(r[2])
+            ]
+    defined: dict[str, bool] = {}
+    for rel in changed_tests:
+        for src, name, line in conn.execute(
+                "SELECT e.src_id, e.dst_name, e.line FROM symbols s JOIN edges e ON e.src_id=s.id"
+                " WHERE s.file=? AND e.kind IN ('calls','imports')", (rel,)).fetchall():
+            if name not in defined:
+                defined[name] = _defined_outside_tests(conn, name)
+            if defined[name]:
+                rows.append((src, name, line))
+    if rows:
+        added = conn.executemany(
+            "INSERT OR IGNORE INTO edges(src_id, dst_name, kind, line) VALUES(?,?,'tests',?)", rows
+        ).rowcount
+    return added, removed
 
 
 class UpdateSession:
@@ -407,16 +469,31 @@ def update(root: str | os.PathLike, conn: sqlite3.Connection, full: bool = False
     stats["modified"] = sum(1 for p in changed if p in known)
     stats["removed"] = len(removed)
 
+    # A first or forced index rebuilds links and counts in one pass; later updates adjust them.
+    rebuild = full or not known
+    if (changed or removed) and not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")  # what is read below must not move before it is rewritten
+    delta = dict.fromkeys(_COUNT_KEYS, 0)
+    base = counters(conn) if (changed or removed) and not rebuild else {}  # before any delete
+    old_names: set[str] = set()
+    new_names: set[str] = set()
+
     for rel in changed + removed:
-        ids = [r[0] for r in conn.execute("SELECT id FROM symbols WHERE file=?", (rel,))]
+        ids = []
+        for symbol_id, name, kind in conn.execute("SELECT id, name, kind FROM symbols WHERE file=?", (rel,)):
+            ids.append((symbol_id,))
+            delta["modules" if kind == "module" else "symbols"] -= 1
+            if not langs.is_test_path(rel):
+                old_names.add(name)
         if ids:
-            conn.executemany("DELETE FROM edges WHERE src_id=?", [(i,) for i in ids])
-            conn.executemany("DELETE FROM alias_calls WHERE src_id=?", [(i,) for i in ids])
+            for sql in ("DELETE FROM edges WHERE src_id=?", "DELETE FROM alias_calls WHERE src_id=? AND kind='calls'"):
+                delta["edges"] -= conn.executemany(sql, ids).rowcount
+            conn.executemany("DELETE FROM alias_calls WHERE src_id=?", ids)
         conn.execute("DELETE FROM symbols WHERE file=?", (rel,))
-        conn.execute("DELETE FROM files WHERE path=?", (rel,))
+        delta["files"] -= conn.execute("DELETE FROM files WHERE path=?", (rel,)).rowcount
         conn.execute("DELETE FROM meta WHERE key = ?", (f"entry:{rel}",))
 
-    next_id = conn.execute("SELECT COALESCE(MAX(id), 0) FROM symbols").fetchone()[0] + 1
+    next_id = first_id = conn.execute("SELECT COALESCE(MAX(id), 0) FROM symbols").fetchone()[0] + 1
 
     parse_ms = 0.0
     for rel in changed:
@@ -443,6 +520,10 @@ def update(root: str | os.PathLike, conn: sqlite3.Connection, full: bool = False
                 for i, s in enumerate(syms)
             ],
         )
+        for symbol in syms:
+            delta["modules" if symbol.kind == "module" else "symbols"] += 1
+        if not langs.is_test_path(rel):
+            new_names.update(symbol.name for symbol in syms)
         rows, aliases = [], []
         for e in edges:
             src = ids[e.src] if 0 <= e.src < len(ids) else (ids[0] if ids else None)
@@ -451,26 +532,37 @@ def update(root: str | os.PathLike, conn: sqlite3.Connection, full: bool = False
                     aliases.append((src, e.dst_name, e.dst_module, e.line, e.kind))
                 else:
                     rows.append((src, e.dst_name, e.kind, e.line, int(e.member), e.owner))
-        conn.executemany(
-            "INSERT OR IGNORE INTO edges(src_id, dst_name, kind, line, member, owner) VALUES(?,?,?,?,?,?)", rows
-        )
-        conn.executemany(
-            "INSERT OR IGNORE INTO alias_calls(src_id, dst_name, dst_module, line, kind) VALUES(?,?,?,?,?)",
-            aliases,
-        )
-        conn.execute(
+        if rows:
+            delta["edges"] += conn.executemany(
+                "INSERT OR IGNORE INTO edges(src_id, dst_name, kind, line, member, owner) VALUES(?,?,?,?,?,?)", rows
+            ).rowcount
+        for calls in (True, False):  # only call aliases count as edges
+            batch = [a for a in aliases if (a[4] == "calls") is calls]
+            if batch:
+                inserted = conn.executemany(
+                    "INSERT OR IGNORE INTO alias_calls(src_id, dst_name, dst_module, line, kind) VALUES(?,?,?,?,?)",
+                    batch,
+                ).rowcount
+                delta["edges"] += inserted if calls else 0
+        delta["files"] += conn.execute(
             "INSERT OR REPLACE INTO files(path, mtime_ns, size, lang) VALUES(?,?,?,?)",
             (rel, st.st_mtime_ns, st.st_size, lang),
-        )
+        ).rowcount
         # a top-level `if __name__ == "__main__"` guard marks a real entry point
         conn.execute("DELETE FROM meta WHERE key = ?", (f"entry:{rel}",))
         if b"__name__" in data and b"__main__" in data:
             conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?, '1')", (f"entry:{rel}",))
 
     rebuilt_tests = 0
-    if changed or removed or full:
+    if full or (rebuild and changed):
         rebuilt_tests = _link_tests(conn)
         counts = recount(conn)
+    elif changed or removed:
+        changed_tests = [rel for rel in changed if langs.is_test_path(rel)]
+        rebuilt_tests, dropped = _relink_tests(conn, changed_tests, old_names, new_names, first_id)
+        delta["edges"] += rebuilt_tests - dropped
+        counts = {k: base[k] + delta[k] for k in _COUNT_KEYS}
+        _save_counts(conn, counts)
     else:
         counts = counters(conn)
     conn.commit()
@@ -500,11 +592,15 @@ def recount(conn: sqlite3.Connection) -> dict[str, int]:
         kind = " WHERE kind='calls'" if alias_kind_column(conn) else ""
         edges += conn.execute(f"SELECT COUNT(*) FROM alias_calls{kind}").fetchone()[0]
     counts = {"files": files, "symbols": symbols, "modules": modules, "edges": edges}
+    _save_counts(conn, counts)
+    return counts
+
+
+def _save_counts(conn: sqlite3.Connection, counts: dict[str, int]) -> None:
     conn.executemany(
         "INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)",
         [(f"count.{k}", str(v)) for k, v in counts.items()],
     )
-    return counts
 
 
 def counters(conn: sqlite3.Connection) -> dict[str, int]:
