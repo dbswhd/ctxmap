@@ -208,7 +208,7 @@ What this shows:
   1-2 s, mostly outside file listing (it was as slow before), and the saving
   is lost in that.
 - Without a warm cache there is no gain. A new untracked directory or a staged
-  change makes every request run both commands: repeats were 19-77% slower.
+  change makes every request run both commands: repeat medians were 16-77% slower.
 
 So the flag stays **off by default**. It suits reading a repository that has a
 warm untracked cache and rarely holds staged or new untracked directories.
