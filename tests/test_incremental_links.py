@@ -1,6 +1,7 @@
 """Incremental `tests` links and counts must equal a full re-index after any edit."""
 import contextvars
 import random
+import sqlite3
 
 import pytest
 from conftest import _git, write
@@ -197,3 +198,5 @@ def test_failure_keeps_what_the_caller_already_wrote(indexed, monkeypatch):
     with pytest.raises(OSError):
         store.update(repo, conn)
     assert conn.execute("SELECT value FROM meta WHERE key='mine'").fetchone()[0] == "1"
+    with pytest.raises(sqlite3.OperationalError):  # our savepoint must not linger inside theirs
+        conn.execute("RELEASE ctxmap_update")

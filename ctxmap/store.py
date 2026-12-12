@@ -465,6 +465,7 @@ def update(root: str | os.PathLike, conn: sqlite3.Connection, full: bool = False
     except BaseException:
         if nested:
             conn.execute("ROLLBACK TO ctxmap_update")
+            conn.execute("RELEASE ctxmap_update")  # ROLLBACK TO keeps the savepoint open
         else:
             conn.rollback()
         raise
