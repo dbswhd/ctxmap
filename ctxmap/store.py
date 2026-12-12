@@ -10,15 +10,18 @@ The index is refreshed right before a query: `git ls-files --cached --others
 --exclude-standard` gives the tracked set plus the new files that are not
 `git add`ed yet (`.gitignore` still wins), stat() decides what changed, and only
 those files are re-parsed. Each request shares a single file listing.
+`ctxmap serve --git-status` may rebuild that listing for `focus` another way
+(`GitStatusListing`); the stat() and SQLite checks are the same either way.
 """
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 import stat
 import subprocess
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import lru_cache
@@ -204,8 +207,18 @@ def tracked_files(root: str | os.PathLike) -> list[str]:
 @lru_cache(maxsize=1)
 def _decode_listing(raw: bytes) -> tuple[str, ...]:
     """Reuse parsing only for byte-identical Git responses, never the Git check."""
-    names = raw.decode("utf-8", "replace").split("\0")
+    return _indexable(raw.split(b"\0"))
+
+
+def _indexable(raw: list[bytes]) -> tuple[str, ...]:
+    """Git's NUL-split paths -> the listing: decoded, deduplicated, without our own index."""
+    names = (name.decode("utf-8", "replace") for name in raw)
     return tuple(dict.fromkeys(name for name in names if name and not name.startswith(SKIP_PREFIXES)))
+
+
+def _git(root: Path, *args: str) -> bytes:
+    return subprocess.run(["git", "-C", str(root), *args], env={**os.environ, "LC_ALL": "C"},
+                          capture_output=True, check=True, timeout=30).stdout
 
 
 def _list_files(root: Path) -> list[str]:
@@ -217,11 +230,7 @@ def _list_files(root: Path) -> list[str]:
     .git/info/exclude, core.excludesFile) so build output and secrets stay out.
     """
     try:
-        out = subprocess.run(
-            ["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-            env={**os.environ, "LC_ALL": "C"},
-            capture_output=True, check=True, timeout=30,
-        ).stdout
+        out = _git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
         return list(_decode_listing(out))
     except FileNotFoundError:  # Git is optional for non-worktree indexing.
         pass
@@ -234,6 +243,69 @@ def _list_files(root: Path) -> list[str]:
         for fn in filenames:
             found.append(os.path.relpath(os.path.join(dirpath, fn), root).replace(os.sep, "/"))
     return sorted(found)
+
+
+# Per-call options only, no config is written. fsmonitor off: `status` must not start its daemon.
+# Submodules and replace refs: nothing may hide a staged change or alter the tree behind a commit id.
+_STATUS = ("--no-optional-locks", "--no-replace-objects", "-c", "core.fsmonitor=false", "status",
+           "--porcelain=v2", "-z", "--branch", "--no-ahead-behind", "--untracked-files=normal",
+           "--no-renames", "--ignore-submodules=none")
+_UNSTAGED = (b"1 .M N... ", b"1 .D N... ")  # edits and deletions leave the path list as committed
+_OID = re.compile(rb"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+
+
+def _plain_worktree(root: Path) -> bool:
+    """A repository's own main worktree root, not sparse and not redirected by the environment."""
+    if os.environ.get("GIT_DIR") or os.environ.get("GIT_WORK_TREE"):
+        return False
+    try:
+        if not stat.S_ISDIR((root / ".git").lstat().st_mode):
+            return False  # linked worktree or submodule (.git file), or a symlinked .git
+    except OSError:
+        return False  # not a repository, or a directory inside one
+    return not (root / ".git/info/sparse-checkout").exists()
+
+
+class GitStatusListing:
+    """`tracked_files` from the HEAD commit's tree plus this request's `git status`.
+
+    Only that tree is kept between requests. Whatever status cannot vouch for
+    (staged or conflicted entries, a collapsed untracked directory, an error)
+    goes back to `git ls-files`, and so does the first request for a root.
+    """
+
+    def __init__(self) -> None:
+        self._root: Path | None = None
+        self._tree: tuple[bytes, tuple[str, ...]] | None = None
+
+    def __call__(self, root: Path) -> list[str]:
+        if root != self._root:
+            self._root, self._tree = root, None
+        elif _plain_worktree(root):
+            try:
+                files = self._from_status(root)
+            except (OSError, subprocess.SubprocessError):
+                files = None
+            if files is not None:
+                return files
+        return tracked_files(root)
+
+    def _from_status(self, root: Path) -> list[str] | None:
+        oid, untracked = b"", []
+        for record in _git(root, *_STATUS).split(b"\0"):
+            if record.startswith(b"# branch.oid "):
+                oid = record.removeprefix(b"# branch.oid ")
+            elif record.startswith(b"? ") and not record.endswith(b"/"):
+                untracked.append(record[2:])
+            elif record and not record.startswith((b"# ", *_UNSTAGED)):
+                return None
+        if not _OID.fullmatch(oid):  # "(initial)" before the first commit
+            return None
+        if self._tree is None or self._tree[0] != oid:
+            raw = _git(root, "--no-replace-objects", "ls-tree", "--full-tree", "-rz", "--name-only", oid.decode())
+            self._tree = oid, _indexable(raw.split(b"\0"))
+        # ls-files prints untracked paths before the index, so keep that order.
+        return list(dict.fromkeys((*_indexable(untracked), *self._tree[1])))
 
 
 def _link_tests(conn: sqlite3.Connection) -> int:
@@ -263,11 +335,12 @@ def _link_tests(conn: sqlite3.Connection) -> int:
 class UpdateSession:
     """Reuse only path computations for the last listing, never filesystem or DB state."""
 
-    def __init__(self) -> None:
+    def __init__(self, listing: Callable[[Path], list[str]] | None = None) -> None:
+        self._listing = listing
         self._last: tuple[Path, list[str], list[tuple[str, Path, Path]]] | None = None
 
     def sources(self, root: Path) -> Iterator[tuple[str, os.stat_result]]:
-        files = tracked_files(root)
+        files = (self._listing or tracked_files)(root)
         last = self._last
         if last is not None and last[0] == root and last[1] == files:
             paths = last[2]

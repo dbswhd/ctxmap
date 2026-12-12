@@ -143,7 +143,8 @@ def _note_body(args: dict) -> str:
     return "\n\n".join(blocks)
 
 
-def _call(name: str, args: dict, root: str = ".", *, session: store.UpdateSession | None = None) -> dict:
+def _call(name: str, args: dict, root: str = ".", *, session: store.UpdateSession | None = None,
+          focus_session: store.UpdateSession | None = None) -> dict:
     root = args.get("root") or root
     if name == "ctxmap_map":
         res = cli._map_text(root, int(args.get("budget", 1200)), source="mcp", session=session)
@@ -151,7 +152,7 @@ def _call(name: str, args: dict, root: str = ".", *, session: store.UpdateSessio
         relations = args.get("relations") is True
         budget = int(args.get("budget", 256 if relations else 1800))
         res = cli._focus_text(root, args["target"], budget, 6, 6, source="mcp",
-                              relations=relations, session=session,
+                              relations=relations, session=focus_session or session,
                               show_hidden=args.get("show_hidden") is True)
     elif name == "ctxmap_find":
         res = cli._find_text(root, args["pattern"], int(args.get("budget", 1800)), 3, 3, False, "auto",
@@ -187,7 +188,8 @@ def _written(note: dict) -> str:
     return " · ".join(bits)
 
 
-def _handle(req: dict, root: str = ".", *, session: store.UpdateSession | None = None) -> dict | None:
+def _handle(req: dict, root: str = ".", *, session: store.UpdateSession | None = None,
+            focus_session: store.UpdateSession | None = None) -> dict | None:
     method = req.get("method")
     rid = req.get("id")
     params = req.get("params") or {}
@@ -205,7 +207,8 @@ def _handle(req: dict, root: str = ".", *, session: store.UpdateSession | None =
         result = {"tools": TOOLS}
     elif method == "tools/call":
         try:
-            result = _call(params.get("name", ""), params.get("arguments") or {}, root, session=session)
+            result = _call(params.get("name", ""), params.get("arguments") or {}, root,
+                           session=session, focus_session=focus_session)
         except Exception as exc:  # report tool errors in-band
             result = {"content": [{"type": "text", "text": f"ctxmap error: {exc}"}], "isError": True}
     elif method == "ping":
@@ -215,10 +218,12 @@ def _handle(req: dict, root: str = ".", *, session: store.UpdateSession | None =
     return {"jsonrpc": "2.0", "id": rid, "result": result}
 
 
-def serve(root: str = ".") -> int:
+def serve(root: str = ".", *, git_status: bool = False) -> int:
     root = str(Path(root).resolve())
     sys.stderr.write(f"ctxmap MCP server ready (root={root})\n")
     session = store.UpdateSession()
+    # Opt-in, focus only: map and find list files on their own terms.
+    focus_session = store.UpdateSession(store.GitStatusListing()) if git_status else session
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -227,7 +232,7 @@ def serve(root: str = ".") -> int:
             req = json.loads(line)
         except json.JSONDecodeError:
             continue
-        resp = _handle(req, root, session=session)
+        resp = _handle(req, root, session=session, focus_session=focus_session)
         if resp is not None:
             sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
             sys.stdout.flush()
