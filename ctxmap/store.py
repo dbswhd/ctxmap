@@ -10,6 +10,7 @@ The index is refreshed right before a query: `git ls-files --cached --others
 --exclude-standard` gives the tracked set plus the new files that are not
 `git add`ed yet (`.gitignore` still wins), stat() decides what changed, and only
 those files are re-parsed. Each request shares a single file listing.
+A change that keeps mtime and size (a `chmod` alone) is not seen until a full rebuild.
 `ctxmap serve --git-status` may rebuild that listing for `focus` another way
 (`GitStatusListing`); the stat() and SQLite checks are the same either way.
 """
@@ -265,6 +266,12 @@ def _plain_worktree(root: Path) -> bool:
     return not (root / ".git/info/sparse-checkout").exists()
 
 
+def _is_directory(root: Path, raw: bytes) -> bool:
+    """A directory now sits where the index has a file: status does not list what is inside."""
+    path = root / os.fsdecode(raw)
+    return path.is_dir() and not path.is_symlink()
+
+
 class GitStatusListing:
     """`tracked_files` from the HEAD commit's tree plus this request's `git status`.
 
@@ -299,15 +306,19 @@ class GitStatusListing:
                 (dirs if record.endswith(b"/") else untracked).append(record[2:])
             elif record.startswith(b"1 "):  # 1 XY sub mH mI mW hH hI path
                 fields = record.split(b" ", 8)
-                xy, head_mode, path = fields[1], fields[3], fields[8]
-                if xy.endswith(b"A"):  # intent-to-add: in the index whatever X says
-                    added.add(path)
-                elif xy.startswith(b"D"):
+                xy, head_mode, index_mode, path = fields[1], fields[3], fields[4], fields[8]
+                # intent-to-add shows as "DA" or "DD" after `rm --cached`: still in the index
+                if xy.startswith(b"D") and index_mode == b"000000" and not xy.endswith(b"A"):
                     deleted.add(path)
-                elif head_mode == b"000000":  # staged add
+                elif xy.endswith(b"A") or head_mode == b"000000":
                     added.add(path)
+                if xy.endswith(b"D") and _is_directory(root, path):
+                    dirs.append(path + b"/")
             elif record.startswith(b"u "):  # a conflicted path is in the index
-                added.add(record.split(b" ", 10)[10])
+                path = record.split(b" ", 10)[10]
+                added.add(path)
+                if _is_directory(root, path):
+                    dirs.append(path + b"/")
             elif record and not record.startswith(b"# "):
                 return None
         if not _OID.fullmatch(oid):  # "(initial)" before the first commit
@@ -441,7 +452,22 @@ class UpdateSession:
 
 def update(root: str | os.PathLike, conn: sqlite3.Connection, full: bool = False, *,
            session: UpdateSession | None = None) -> dict:
-    """Bring the index up to date.  Params: full=True rebuilds everything."""
+    """Bring the index up to date.  Params: full=True rebuilds everything.
+
+    All or nothing: a failure leaves the connection with no half-written rows to commit.
+    """
+    try:
+        return _update(root, conn, full, session)
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def _indexed_files(conn: sqlite3.Connection) -> dict[str, tuple[int, int]]:
+    return {r["path"]: (r["mtime_ns"], r["size"]) for r in conn.execute("SELECT path, mtime_ns, size FROM files")}
+
+
+def _update(root: str | os.PathLike, conn: sqlite3.Connection, full: bool, session: UpdateSession | None) -> dict:
     t0 = time.perf_counter()
     root = Path(root).resolve()
     made_by = conn.execute("SELECT value FROM meta WHERE key='extractor'").fetchone()
@@ -455,24 +481,22 @@ def update(root: str | os.PathLike, conn: sqlite3.Connection, full: bool = False
         conn.execute("DELETE FROM files")
         conn.execute("DELETE FROM sqlite_sequence WHERE name='symbols'")
 
-    known = {r["path"]: (r["mtime_ns"], r["size"]) for r in conn.execute("SELECT path, mtime_ns, size FROM files")}
+    found = {rel: (st.st_mtime_ns, st.st_size) for rel, st in (session or UpdateSession()).sources(root)}
 
-    changed: list[str] = []
-    stats: dict[str, int] = {}
-    tracked_set: set[str] = set()
-    for rel, st in (session or UpdateSession()).sources(root):
-        tracked_set.add(rel)
-        if known.get(rel) != (st.st_mtime_ns, st.st_size):
-            changed.append(rel)
-    removed = [p for p in known if p not in tracked_set]
-    stats["added"] = sum(1 for p in changed if p not in known)
-    stats["modified"] = sum(1 for p in changed if p in known)
-    stats["removed"] = len(removed)
+    def differences() -> tuple[dict, list[str], list[str]]:
+        known = _indexed_files(conn)
+        return known, [r for r, seen in found.items() if known.get(r) != seen], [p for p in known if p not in found]
 
+    known, changed, removed = differences()
+    if (changed or removed) and not conn.in_transaction:
+        # Another session may have committed since that read: compare again under the write lock.
+        conn.execute("BEGIN IMMEDIATE")
+        known, changed, removed = differences()
     # A first or forced index rebuilds links and counts in one pass; later updates adjust them.
     rebuild = full or not known
-    if (changed or removed) and not conn.in_transaction:
-        conn.execute("BEGIN IMMEDIATE")  # what is read below must not move before it is rewritten
+    stats = {"added": sum(1 for p in changed if p not in known),
+             "modified": sum(1 for p in changed if p in known), "removed": len(removed)}
+
     delta = dict.fromkeys(_COUNT_KEYS, 0)
     base = counters(conn) if (changed or removed) and not rebuild else {}  # before any delete
     old_names: set[str] = set()

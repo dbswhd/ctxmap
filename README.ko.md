@@ -98,7 +98,7 @@ ctxmap usage --sessions --root ~/src/my-project             # 세션별 토큰
 
 매 요청마다 Git 파일 목록과 파일 상태를 확인해 새 파일과 무시 규칙 변경을 반영한다. `map`과 Python 검색은 색인 갱신에서 얻은 목록을 같은 요청 안에서 공유한다. Git 출력이 직전과 완전히 같으면 경로 변환 결과를 재사용하고, MCP는 같은 작업 폴더와 목록의 색인 대상 분류도 재사용한다. [Django 실측 및 재현 방법](docs/benchmark.md#git-listing-comparison)
 
-**실험 기능(기본 꺼짐):** `ctxmap serve --git-status`는 같은 저장소에 반복되는 MCP `focus` 요청의 파일 목록을 HEAD 커밋 트리와 `git status`로 만든다. 파일 stat과 색인 대조는 그대로다. 스테이징·충돌 항목, 새 미추적 디렉터리, 희소 체크아웃, 연결된 워크트리, 하위 폴더 루트, Git 오류는 기존 `git ls-files`를 쓴다. status를 보고 되돌아간 요청은 두 비용을 모두 낸다. Git 설정을 바꾸거나 데몬을 띄우지 않는다. 사용자가 이미 켜고 준비한 `core.untrackedCache`가 있을 때만 이득이 있으므로, 켜기 전에 [실측](docs/benchmark.md#git-status-listing)을 확인한다.
+**실험 기능(기본 꺼짐):** `ctxmap serve --git-status`는 같은 저장소에 반복되는 MCP `focus` 요청의 파일 목록을 HEAD 커밋 트리와 `git status`로 만든다. 파일 stat과 색인 대조는 그대로다. 스테이징·충돌 항목은 그 목록에 반영하고, 새 미추적 디렉터리는 그 디렉터리만 따로 조회한다. 희소 체크아웃, 연결된 워크트리, 하위 폴더 루트, 알 수 없는 status 레코드, Git 오류는 기존 `git ls-files`를 쓴다. Git 설정을 바꾸거나 데몬을 띄우지 않는다. 사용자가 이미 켜고 준비한 `core.untrackedCache`가 있을 때만 이득이 있으므로, 켜기 전에 [실측](docs/benchmark.md#git-status-listing)을 확인한다.
 
 환경변수 `CTXMAP_TOKENIZER=chars`를 주면 tiktoken(약 0.3초 임포트)을 건너뛰고 휴리스틱 계수(단어+구두점 ×1.05)를 쓴다. 코드 기준 평균 오차 약 7%다.
 `CTXMAP_NO_LOG=1`이면 사용 기록(`.cache/ctxmap/usage.jsonl`)을 남기지 않는다(벤치마크용).

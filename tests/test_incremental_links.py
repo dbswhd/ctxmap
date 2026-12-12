@@ -129,6 +129,28 @@ def test_failed_update_rolls_back_and_the_next_one_is_complete(indexed, tmp_path
         patch.setattr(store, "_relink_tests", boom)
         with pytest.raises(RuntimeError):
             store.update(repo, conn)
-    conn.rollback()  # what closing the connection does for a request
+    assert not conn.in_transaction
     assert dump(conn) == before
     assert_matches_full(repo, conn, store.update(repo, conn), tmp_path)
+
+
+def test_rows_another_session_added_after_the_snapshot_are_not_kept(indexed, tmp_path, monkeypatch):
+    repo, conn, _ = indexed
+    write(repo, "app/core.py", "def brand_new(): pass\n")
+    other, indexed_files = store.connect(repo), store._indexed_files
+    raced = []
+
+    def race(connection):
+        known = indexed_files(connection)
+        if connection is conn and not raced:  # between our first read and our write lock
+            raced.append(True)
+            extra = write(repo, "app/late.py", "def late(): pass\n")
+            store.update(repo, other)
+            extra.unlink()
+        return known
+
+    monkeypatch.setattr(store, "_indexed_files", race)
+    result = store.update(repo, conn)
+    other.close()
+    assert raced and result["removed"] == 1
+    assert_matches_full(repo, conn, result, tmp_path)

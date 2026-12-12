@@ -125,6 +125,17 @@ def readded_as_intent(repo, _):
     _git(repo, "add", "-N", "app/core.py")
 
 
+def intent_entry_deleted_from_disk(repo, _):
+    _git(repo, "rm", "-q", "--cached", "app/core.py")
+    _git(repo, "add", "-N", "app/core.py")
+    (repo / "app/core.py").unlink()
+
+
+def file_to_directory(repo, _):
+    (repo / "app/core.py").unlink()
+    write(repo, "app/core.py/inside.py", "")
+
+
 def modify_delete_conflict(repo, _):
     _git(repo, "checkout", "-qb", "side")
     write(repo, "app/core.py", "side = 1\n")
@@ -174,7 +185,7 @@ def directory_to_symlink(repo, tmp):
     (forced, "reuse"), (intent_to_add, "reuse"), (removed_from_index, "reuse"), (nested_ignore, "reuse"),
     (info_exclude, "reuse"), (external_excludes, "reuse"), (file_to_symlink, "reuse"),
     (directory_to_symlink, "reuse"), (staged_delete_kept_on_disk, "dirs"), (staged_moves_and_deletes, "reuse"),
-    (readded_as_intent, "reuse"), (modify_delete_conflict, "reuse"), (odd_directories, "dirs"), (nested_repository, "dirs"), (submodule, "reuse"),
+    (readded_as_intent, "reuse"), (intent_entry_deleted_from_disk, "reuse"), (file_to_directory, "dirs"), (modify_delete_conflict, "reuse"), (odd_directories, "dirs"), (nested_repository, "dirs"), (submodule, "reuse"),
 ])
 def test_matches_ls_files(primed, tmp_path, monkeypatch, change, mode):
     repo, listing = primed
