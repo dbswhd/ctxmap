@@ -327,6 +327,12 @@ The viewer only reads. `.ctxmap/index.db` is opened with `mode=ro` — a missing
 
 The graph takes hub symbols and files you are editing as seeds, then grows to 180 nodes. A node's colour is its file: the eight files with the most symbols get their own hue, other files are grey and tests pale grey, with a key in the bottom-left; an edge takes the colour of the calling file. A click keeps the selected symbol's callers, callees and tests and fades the rest; arrowheads on its edges say which way the call goes. Typing in the search box dims everything that does not match, `Enter` / `Shift+Enter` step through the matches by degree, and `Esc` drops the selection and returns the panel to the map pack. Labels are drawn after every node so a node never covers a name, a crowded label loses to a hub, and hovering one shows its `file:line`. Edges are drawn from names, so a name that cannot be found in the same file is only linked inside the same language family: Python's `dict.get()` never connects to a JavaScript `get`. Four HTTP routes exist — `/`, `/api/repos`, `/api/graph?repo=<name>`, `/api/pack?repo=<name>[&target=<symbol>]` — and anything else is a 404. `ctxmap ui` imports `http.server` only when it runs, so the other subcommands never load it.
 
+## What is not indexed
+
+Source in a language with no parser (Swift, Go, Rust, ...) gets one `## Not indexed (no parser)` line in `map` with its file counts, so a Swift app does not read as its Python server. Committed third-party code (`*.min.js`, anything under `vendor/` or `third_party/`) is skipped. `.ctxmap/` carries its own one-line `*` `.gitignore`, so it stays out of `git status` without touching the repository's file.
+
+Calls into the standard library make no edge: a call on a name a standard-library import bound (`Path(p).resolve()`, `datetime.now()`), and a Path / file / logging method name (`resolve`, `read`, `close`, `send`, ...) called on anything but `self`/`this`. The price is that `store.read()` on a repo class with a `read` method is dropped too.
+
 ## Limits, on purpose
 
 - **Names, not types.** `self.x()` and `obj.x()` are resolved by name. When several definitions share a name, the pack lists the alternatives as `[also matched]` and picks by import, language and file. A method call (`obj.x()`, not `module.x()`) only reaches methods: the caller's own class first in its file, and no edge at all when classes in other files both define `x`. Built-in container and string methods (`d.get()`, `items`, `append`, `join`, JS `map`, `push`, …) called on anything but `self`/`this` or an imported module are not recorded, so they never pile onto a class that happens to define `get`. Dynamic dispatch is missed.
@@ -340,7 +346,7 @@ The graph takes hub symbols and files you are editing as seeds, then grows to 18
 ## Development
 
 ```bash
-.venv/bin/python -m pytest tests -q          # 195 tests
+.venv/bin/python -m pytest tests -q          # 198 tests
 .venv/bin/python bench.py .                  # the numbers above
 python samples/make_samples.py               # regenerate samples/ from a throwaway demo project
 python docs/make_preview.py --root .         # regenerate the two images above
@@ -363,7 +369,7 @@ ctxmap/
   ctxmap/mcp_server.py    MCP over stdio
   ctxmap/ui.py            read-only HTTP viewer
   ctxmap/ui_static/       viewer assets, packaged with the module
-  tests/                  pytest, 195 tests
+  tests/                  pytest, 198 tests
   samples/                real output from a demo project, plus the script that makes it
   docs/                   preview images and the script that draws them
   bench.py                measurement script

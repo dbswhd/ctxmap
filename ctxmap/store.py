@@ -91,6 +91,12 @@ def alias_kind_column(conn: sqlite3.Connection) -> bool:
 def connect(root: str | os.PathLike, *, path: Path | None = None) -> sqlite3.Connection:
     path = path if path is not None else db_path(root)
     path.parent.mkdir(parents=True, exist_ok=True)
+    ignore = path.parent / ".gitignore"
+    if not ignore.exists():  # the index stays out of `git status` without editing the repo's own file
+        try:
+            ignore.write_text("*\n", encoding="utf-8")
+        except OSError:
+            pass
     conn = sqlite3.connect(path, timeout=10)
     try:
         _init_index(root, conn)
@@ -135,6 +141,17 @@ def source_stat(root: Path, rel: str) -> os.stat_result:
     if not stat.S_ISREG(st.st_mode):
         raise FileNotFoundError(rel)
     return st
+
+
+_VENDOR_DIRS = {"vendor", "vendors", "third_party", "third-party", "thirdparty", "external"}
+
+
+def vendored(rel: str) -> bool:
+    """Committed third-party code: a minified bundle or anything under `vendor/`.
+    `.gitignore` does not cover it, and its names (`setAttribute`) would top the hubs."""
+    parts = rel.split("/")
+    name = parts[-1]
+    return ".min." in name or "-min." in name or any(p in _VENDOR_DIRS for p in parts[:-1])
 
 
 def tracked_files(root: str | os.PathLike) -> list[str]:
@@ -209,7 +226,7 @@ def update(root: str | os.PathLike, conn: sqlite3.Connection, full: bool = False
         conn.execute("DELETE FROM files")
         conn.execute("DELETE FROM sqlite_sequence WHERE name='symbols'")
 
-    tracked = [p for p in tracked_files(root) if langs.detect_lang(p)]
+    tracked = [p for p in tracked_files(root) if langs.detect_lang(p) and not vendored(p)]
     known = {r["path"]: (r["mtime_ns"], r["size"]) for r in conn.execute("SELECT path, mtime_ns, size FROM files")}
 
     changed: list[str] = []

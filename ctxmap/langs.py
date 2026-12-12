@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import posixpath
+import re
 import sys
 from dataclasses import dataclass
 
@@ -37,7 +38,7 @@ def detect_lang(path: str) -> str | None:
 
 
 # Bump when extraction rules change: `store.update` rebuilds an index made by another version.
-EXTRACTOR = 6
+EXTRACTOR = 7
 
 
 def family(path: str) -> str:
@@ -233,12 +234,31 @@ push shift unshift slice splice concat map filter forEach reduce some every find
 includes indexOf lastIndexOf flat flatMap fill at entries has set delete then catch finally
 toString toFixed trim trimStart trimEnd padStart padEnd toLowerCase toUpperCase
 startsWith endsWith charAt charCodeAt match matchAll localeCompare
+resolve exists is_file is_dir read_text write_text read_bytes write_bytes mkdir iterdir glob rglob
+unlink stat relative_to with_suffix with_name with_stem as_posix as_uri touch rename expanduser
+isoformat strftime timestamp total_seconds astimezone weekday isoweekday
+close read write readline readlines flush seek tell fileno
+debug info warning error exception critical log
+send sendall recv communicate kill terminate poll submit cancel result
 """.split())
+# Second half (`resolve` ...): Path / datetime / file / logging / subprocess / futures methods.
+# A repo class with `read` or `send` loses its `store.read()` edges to these; `self.read()` keeps
+# them, and that trade beats wiring every `path.resolve()` to `AppConfig.resolve`.
 _OWN_RECEIVERS = {"self", "cls", "this", "super", "super()"}
 
 
-def _member_call(name: str, receiver: str, bound: set[str]) -> tuple[str, bool]:
-    """`receiver.name(...)` -> (edge name, is a method call); name "" for a built-in type's method."""
+_LEAD_RX = re.compile(r"[A-Za-z_$][\w$]*")
+
+
+def _member_call(name: str, receiver: str, bound: set[str],
+                 std: set[str] = frozenset()) -> tuple[str, bool]:
+    """`receiver.name(...)` -> (edge name, is a method call); name "" for a built-in type's method.
+
+    `std` holds the names a standard-library import bound (`Path`, `datetime`, `os`): a call on
+    them - `Path(p).resolve()`, `datetime.now()` - never reaches a definition in the repo."""
+    lead = _LEAD_RX.match(receiver)
+    if lead and lead.group(0) in std:
+        return "", True
     if receiver.split(".", 1)[0] in bound:
         return name, False  # `json.loads()`: a function of an imported module
     if name in _BUILTIN_METHODS and receiver not in _OWN_RECEIVERS:
@@ -246,19 +266,36 @@ def _member_call(name: str, receiver: str, bound: set[str]) -> tuple[str, bool]:
     return name, True
 
 
-def _py_callee(node, source: bytes, bound: set[str] = frozenset()) -> tuple[str, bool]:
+def _py_callee(node, source: bytes, bound: set[str] = frozenset(),
+               std: set[str] = frozenset()) -> tuple[str, bool]:
     fn = node.child_by_field_name("function")
     if fn is None:
         return "", False
     if fn.type in ("identifier",):
-        return _text(fn, source), False
+        name = _text(fn, source)
+        return ("" if name in std else name), False
     if fn.type == "attribute":
         name = _last_ident(fn, source)
         receiver = _text(fn.children[0], source) if fn.children else ""
         if receiver in _DB_RECEIVERS and name in _DB_METHODS:
             return "", True
-        return _member_call(name, receiver, bound)
+        return _member_call(name, receiver, bound, std)
     return "", False
+
+
+def _py_std_bound(node, source: bytes) -> list[str]:
+    """Names an import binds to the standard library: `from pathlib import Path` -> Path."""
+    if node.type == "import_from_statement":
+        mod = node.child_by_field_name("module_name")
+        root = _text(mod, source).split(".", 1)[0] if mod is not None else ""
+        return _py_bound(node, source) if root in sys.stdlib_module_names else []
+    out = []
+    for ch in node.children_by_field_name("name"):  # `import os, app`: judge each module
+        inner = ch.child_by_field_name("name") if ch.type == "aliased_import" else ch
+        if inner is not None and _text(inner, source).split(".", 1)[0] in sys.stdlib_module_names:
+            alias = ch.child_by_field_name("alias") if ch.type == "aliased_import" else None
+            out.append(_text(alias, source) if alias is not None else _text(ch, source).split(".", 1)[0])
+    return out
 
 
 def _py_bound(node, source: bytes) -> list[str]:
@@ -507,6 +544,8 @@ def _apply_aliases(root, source: bytes, rel_path: str, python: bool, imports: li
         if binding is None:
             continue
         local, name, module, statement, attr_module = binding
+        if python and module.split("/", 1)[0] in sys.stdlib_module_names:
+            continue  # `import json as j`: j.loads() is the standard library, not a repo function
         scope = next(_scopes(statement, root, python))
         if statement.parent == root or (python and scope.type == "function_definition"
                                         and statement.parent == scope.child_by_field_name("body")):
@@ -632,6 +671,7 @@ def extract(source: bytes, lang: str, rel_path: str) -> tuple[list[RawSymbol], l
 
     edges: list[RawEdge] = []
     bound: set[str] = set()  # imported names seen so far: `json.loads()` is a module call, not a method
+    std: set[str] = set()  # ... of those, the ones the standard library bound
     aliases, calls = [], []
 
     def walk(node, stack: list[int]) -> None:
@@ -643,12 +683,13 @@ def extract(source: bytes, lang: str, rel_path: str) -> tuple[list[RawSymbol], l
         owner = stack[-1] if stack else 0
         if lang == "python":
             if t == "call":
-                nm, member = _py_callee(node, source, bound)
+                nm, member = _py_callee(node, source, bound, std)
                 calls.append((len(edges) if nm else None, owner, node))
                 if nm:
                     edges.append(RawEdge(owner, nm, "calls", row + 1, member))
             elif t in ("import_statement", "import_from_statement"):
                 bound.update(_py_bound(node, source))
+                std.update(_py_std_bound(node, source))
                 for m in _py_import_targets(node, source):
                     edges.append(RawEdge(owner, m, "imports", row + 1))
                 if t == "import_from_statement":  # `import X` binds a module: no re-export name
