@@ -345,7 +345,7 @@ const sandbox = {
   })),
 };
 const js = require("node:fs").readFileSync(process.argv[2], "utf8");
-vm.runInNewContext(js.replace("  init();", "  globalThis.viewer = {load, state, selectNode};"), sandbox);
+vm.runInNewContext(js.replace('  window.addEventListener("load", init);', "  globalThis.viewer = {load, state, selectNode};"), sandbox);
 const {load, state, selectNode} = sandbox.viewer;
 const graph = (repo) => ({available: true, nodes: [], links: [], repo});
 const finishPack = (index, marker) => requests[index].finish({
