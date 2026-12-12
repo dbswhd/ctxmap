@@ -143,6 +143,9 @@ We kept that check on every request to reflect new files and ignore rules.
 
 ## Git status listing
 
+Measured before [incremental index updates](#incremental-index-update), which also
+removed the fallback for staged entries and new untracked directories.
+
 `ctxmap serve --git-status` (see [the design](change-detection.md)) against
 main `3696fed`, over MCP stdio with long-lived servers. The script makes one
 private clone of the Django checkout per version and applies the same edit to
@@ -220,3 +223,118 @@ first listing for a root (always `ls-files`), network filesystems, fsmonitor,
 clean filters such as LFS and an index left stale by a large checkout were not
 measured. The 50 ms figure is a hope, not a bound: full focus and every P95
 in the table's first-request columns are above it.
+
+## Incremental index update
+
+`c4bbf0c` against main `a7f8304`, measured 2026-12-13 on the same Django checkout
+(Apple M2, 8 cores, macOS 27.3, Git 2.54.0).
+
+### Where a save spent its time
+
+One update in one process, median of 10, in ms, at load average 2-4:
+
+| Edit | Version | list files | parse | test links | counts | commit | other | total |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| none | before | 80 | 0 | 0 | 0 | 0 | 31 | 111 |
+| none | after | 80 | 0 | 0 | 0 | 0 | 31 | 111 |
+| save | before | 82 | 1 | 912 | 7 | 50 | 34 | 1096 |
+| save | after | 80 | 1 | 0 | 0 | 3 | 34 | 118 |
+| new file | before | 84 | 0 | 852 | 7 | 44 | 32 | 1024 |
+| new file | after | 82 | 0 | 0 | 0 | 1 | 34 | 117 |
+
+Every change deleted and re-inserted all 67k `tests` edges. That, and the commit
+of those rows, was the cost. Parsing was about 1 ms and the full counts about
+7 ms. An update now rewrites the links of the changed test files, plus those of
+names that gained their first or lost their last definition outside tests, and
+adjusts the cached counts by what it deleted and inserted.
+
+```sh
+.venv/bin/python docs/profile_update.py <directory with a ctxmap package> <disposable Django checkout>
+```
+
+### MCP over stdio
+
+Long-lived servers, both versions started with the same flags. `--edits` runs a
+plain `serve`, `--git-status` adds that flag to **both**. Scenarios, cache states
+and columns are those of [Git status listing](#git-status-listing). Fallback now
+counts both versions, before / after.
+
+```sh
+mkdir "$work/baseline-a7f8304"
+git archive a7f8304 | tar -x -C "$work/baseline-a7f8304"
+.venv/bin/python docs/bench_django.py "$work/django" "$work/baseline-a7f8304" --edits --rounds 10
+.venv/bin/python docs/bench_django.py "$work/django" "$work/baseline-a7f8304" --git-status --rounds 10
+```
+
+Default `serve` (load average mostly 2-10). Every request lists with `ls-files`,
+so Fallback is 40 for both.
+
+| Scenario | Cache | first before | first after | repeat before | repeat after | Fallback | Tokens |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| clean | off | 102 / 164 | 101 / 185 | 96 / 125 | 97 / 124 | 40 / 40 | 159 / 159 |
+| clean | enabled | 105 / 157 | 100 / 153 | 97 / 141 | 96 / 123 | 40 / 40 | 159 / 159 |
+| clean | primed | 112 / 194 | 105 / 177 | 96 / 134 | 96 / 122 | 40 / 40 | 159 / 159 |
+| clean, full focus | primed | 134 / 206 | 121 / 192 | 117 / 169 | 117 / 179 | 40 / 40 | 1227 / 1226 |
+| save | off | 1017 / 1115 | 106 / 161 | 100 / 154 | 96 / 133 | 40 / 40 | 159 / 159 |
+| save | primed | 1039 / 1281 | 111 / 223 | 102 / 156 | 98 / 130 | 40 / 40 | 159 / 159 |
+| new_file | off | 1067 / 1301 | 148 / 313 | 110 / 132 | 97 / 133 | 40 / 40 | 159 / 159 |
+| new_file | primed | 1037 / 1087 | 127 / 158 | 100 / 134 | 97 / 125 | 40 / 40 | 159 / 159 |
+| new_dir | off | 1036 / 1108 | 128 / 178 | 99 / 144 | 98 / 124 | 40 / 40 | 159 / 159 |
+| new_dir | primed | 1075 / 1843 | 149 / 274 | 124 / 156 | 100 / 150 | 40 / 40 | 159 / 159 |
+| staged | off | 1151 / 1949 | 143 / 438 | 124 / 156 | 105 / 137 | 40 / 40 | 159 / 159 |
+| staged | primed | 1102 / 2276 | 120 / 520 | 106 / 158 | 105 / 138 | 40 / 40 | 159 / 159 |
+| mixed | off | 1031 / 1255 | 109 / 192 | 99 / 135 | 97 / 127 | 40 / 40 | 159 / 159 |
+| mixed | primed | 1097 / 8719 | 132 / 747 | 127 / 353 | 102 / 168 | 40 / 40 | 159 / 159 |
+| commit | off | 101 / 131 | 100 / 131 | 97 / 123 | 98 / 129 | 40 / 40 | 159 / 159 |
+| commit | primed | 111 / 165 | 104 / 156 | 99 / 139 | 99 / 133 | 40 / 40 | 159 / 159 |
+
+`serve --git-status`:
+
+| Scenario | Cache | first before | first after | repeat before | repeat after | Fallback | Tokens |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| clean | off | 435 / 961 | 433 / 1100 | 330 / 545 | 329 / 560 | 0 / 0 | 159 / 159 |
+| clean | enabled | 393 / 890 | 367 / 843 | 233 / 418 | 226 / 498 | 0 / 0 | 159 / 159 |
+| clean | primed | 75 / 388 | 73 / 429 | 73 / 154 | 73 / 151 | 0 / 0 | 159 / 159 |
+| clean, full focus | primed | 392 / 1220 | 377 / 906 | 225 / 576 | 194 / 957 | 0 / 0 | 1226 / 1225 |
+| save | off | 4115 / 15009 | 471 / 1789 | 339 / 872 | 324 / 714 | 0 / 0 | 159 / 159 |
+| save | primed | 3499 / 18260 | 238 / 920 | 101 / 300 | 80 / 235 | 0 / 0 | 159 / 159 |
+| new_file | off | 1583 / 6487 | 228 / 655 | 176 / 464 | 157 / 445 | 0 / 0 | 159 / 159 |
+| new_file | primed | 3689 / 12449 | 279 / 750 | 125 / 248 | 100 / 216 | 0 / 0 | 159 / 159 |
+| new_dir | off | 1552 / 4398 | 243 / 637 | 293 / 700 | 169 / 438 | 40 / 0 | 159 / 159 |
+| new_dir | primed | 1336 / 26832 | 127 / 806 | 168 / 2954 | 73 / 169 | 40 / 0 | 159 / 159 |
+| staged | off | 2567 / 7145 | 301 / 869 | 267 / 754 | 130 / 291 | 40 / 0 | 159 / 159 |
+| staged | primed | 1073 / 1157 | 51 / 98 | 131 / 168 | 44 / 69 | 40 / 0 | 159 / 159 |
+| mixed | off | 1090 / 1419 | 133 / 352 | 131 / 220 | 112 / 146 | 16 / 0 | 159 / 159 |
+| mixed | primed | 1030 / 1375 | 66 / 179 | 71 / 152 | 51 / 73 | 16 / 0 | 159 / 159 |
+| commit | off | 128 / 159 | 126 / 158 | 102 / 129 | 102 / 130 | 0 / 0 | 159 / 159 |
+| commit | primed | 65 / 114 | 65 / 95 | 44 / 69 | 44 / 69 | 0 / 0 | 159 / 159 |
+
+The first ten rows of the second table ran at load average 10-60 and the run was
+then interrupted; `staged`, `mixed` and `commit` were run later with `--only` at
+a lower load. Compare before with after within a row. Rows and tables were not
+measured under the same load.
+
+Correctness: in all 1,280 steps both servers returned the same text, all 2,560
+graded responses had the exact caller sets, the status listing equalled
+`ls-files` in all 1,280 checks, and after each of the 32 scenarios the two index
+databases held the same files, symbols, edges, aliases and counts. The baseline
+relinks everything on each change, so equal rows mean the increment was right.
+
+What this shows:
+
+- Default `serve`: the request after a save or a new file fell from a 1.0-1.2 s
+  median to 0.1-0.15 s. Requests with nothing to re-index did not change beyond noise.
+- With `--git-status`, staged entries and new untracked directories no longer
+  send a request back to the full listing (40 of 40 before, 0 after; 16 to 0 in
+  `mixed`), and their repeat requests were 42-66% faster.
+- P95 is not uniformly lower. In the `clean` rows, where there is nothing to
+  re-index, first-request P95 moved between -26% and +14%, and one repeat P95
+  (full focus, `--git-status`) rose from 576 to 957 ms under load. Several
+  first-request P95 values stay above 300 ms.
+- 50 ms is still not reached in general: listing and checking files alone takes
+  about 110 ms on the default path.
+
+Not measured: network filesystems, fsmonitor, LFS-style clean filters, a second
+repository. A change that keeps a file's size and mtime, such as `chmod` alone,
+is not detected by either version until a full rebuild. `--git-status` stays
+**opt-in**: these runs compare it with itself, not with the default.
