@@ -15,9 +15,9 @@ def _names(conn, rel):
 
 def test_non_database_index_recovers_without_deleting_usage(repo):
     db = store.db_path(repo)
-    db.parent.mkdir(exist_ok=True)
+    db.parent.mkdir(parents=True, exist_ok=True)
     db.write_bytes(b"not a sqlite database" * 20)
-    log = write(repo, ".ctxmap/usage.jsonl", '{"cmd":"map"}\n')
+    log = write(repo, ".cache/ctxmap/usage.jsonl", '{"cmd":"map"}\n')
     _, conn, check = cli._open(str(repo))
     try:
         assert check["files"] == 5
@@ -28,7 +28,7 @@ def test_non_database_index_recovers_without_deleting_usage(repo):
 
 def test_busy_index_is_left_intact(indexed, monkeypatch):
     repo, owner, _ = indexed
-    log = write(repo, ".ctxmap/usage.jsonl", '{"cmd":"map"}\n')
+    log = write(repo, ".cache/ctxmap/usage.jsonl", '{"cmd":"map"}\n')
     db = store.db_path(repo)
     before = db.stat().st_ino
     owner.execute("BEGIN IMMEDIATE")

@@ -1,4 +1,4 @@
-"""`ctxmap ui`: read-only HTTP viewer over `.ctxmap/index.db`."""
+"""`ctxmap ui`: read-only HTTP viewer over `.cache/ctxmap/index.db`."""
 import json
 import re
 import shutil
@@ -114,7 +114,7 @@ def test_pack_only_exposes_the_rendered_part_of_truncated_source(indexed, monkey
 
 def test_viewer_never_writes_to_the_index(server):
     srv, repo = server
-    db = repo / ".ctxmap" / "index.db"
+    db = repo / ".cache" / "ctxmap" / "index.db"
     git_index = repo / ".git" / "index"
     git_before = git_index.stat().st_mtime_ns if git_index.exists() else None
     before = (db.read_bytes(), db.stat().st_mtime_ns)
@@ -126,8 +126,8 @@ def test_viewer_never_writes_to_the_index(server):
     assert after == before, "the index must be opened read-only"
     if git_before is not None:
         assert git_index.stat().st_mtime_ns == git_before, "git status must not refresh the git index"
-    assert not (repo / ".ctxmap" / "index.db-wal").exists()
-    assert not (repo / ".ctxmap" / "index.db-journal").exists()
+    assert not (repo / ".cache" / "ctxmap" / "index.db-wal").exists()
+    assert not (repo / ".cache" / "ctxmap" / "index.db-journal").exists()
 
 
 def test_missing_repo_returns_an_empty_state(server):
@@ -158,7 +158,7 @@ def test_root_without_index_returns_an_empty_state(tmp_path):
         srv.shutdown()
         srv.server_close()
         thread.join(timeout=5)
-    assert not (root / ".ctxmap").exists(), "a missing index must not be created"
+    assert not (root / ".cache" / "ctxmap").exists(), "a missing index must not be created"
 
 
 def test_page_and_static_assets_load(server):

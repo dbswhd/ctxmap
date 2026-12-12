@@ -26,13 +26,13 @@
 
 ## 하는 일
 
-1. **증분 SQLite 인덱스** (`.ctxmap/index.db`) — `git ls-files --cached --others --exclude-standard` + `mtime_ns/size` 비교로 바뀐 파일만 다시 파싱한다. `.gitignore`는 그대로 존중하면서 아직 `git add`하지 않은 새 파일도 바로 인덱싱한다.
+1. **증분 SQLite 인덱스** (`.cache/ctxmap/index.db`) — `git ls-files --cached --others --exclude-standard` + `mtime_ns/size` 비교로 바뀐 파일만 다시 파싱한다. `.gitignore`는 그대로 존중하면서 아직 `git add`하지 않은 새 파일도 바로 인덱싱한다.
 2. **`map`** — 엔트리포인트·허브 심볼·모듈 구성·최근 커밋을 1,200토큰 안에. `git status`로 지금 수정 중인 파일(`## Working tree`)이 있으면 맨 앞에 붙고, 그 파일에 정의된 허브는 랭킹 가중치를 받는다.
 3. **`focus`** — 심볼 하나(또는 파일 하나)에 대해 **실제 소스 본문 + 호출자/피호출자의 실제 코드 스니펫 + 매핑된 테스트 + git 이력**을 1,800토큰 안에.
 4. **`find`** — 문자열 검색 결과를 **심볼 단위로 묶어** 소스·호출자·테스트·다운스트림까지 1,800토큰 안에.
 5. **`serve`** — 같은 세 가지를 MCP 도구(`ctxmap_map`·`ctxmap_focus`·`ctxmap_find`)로 stdio에 노출하고, MCP 클라이언트 안에서 세션을 끊는 경우를 위해 `handoff_read`·`handoff_write`도 함께 내보낸다. SDK 의존성은 없다.
 6. **`ui`** — 같은 색인을 브라우저에서 그래프로 보는 읽기 전용 뷰어. `mode=ro`로만 읽고 아무것도 쓰지 않는다.
-7. **사용 기록** — `map`/`focus`/`find`가 실행될 때마다 `.ctxmap/usage.jsonl`에 출력 토큰·소요 시간을 남기고, `stats`가 명령별 횟수와 평균을 함께 보여 준다(인덱스를 재구축해도 기록은 남는다). 후크가 남긴 `.ctxmap/session`이 있으면 어느 에이전트 대화의 호출인지도 함께 적히고, `ctxmap usage --sessions`가 세션별로 묶는다.
+7. **사용 기록** — `map`/`focus`/`find`가 실행될 때마다 `.cache/ctxmap/usage.jsonl`에 출력 토큰·소요 시간을 남기고, `stats`가 명령별 횟수와 평균을 함께 보여 준다(인덱스를 재구축해도 기록은 남는다). 후크가 남긴 `.cache/ctxmap/session`이 있으면 어느 에이전트 대화의 호출인지도 함께 적히고, `ctxmap usage --sessions`가 세션별로 묶는다.
 8. **`handoff`** — 세션을 끊기 전에 `docs/HANDOFF.md`(목표·지금까지·다음 한 수·건드린 파일·정한 것·열린 것·금지)를 남기고, 다음 세션이 그 뒤로 무엇이 움직였는지(커밋·미커밋·새 파일·없어진 파일)와 **"다음 한 수"가 이미 되어 있는지**를 한 번에 본다.
 9. **`hook`** — Claude Code·Antigravity의 `SessionStart`에서 노트가 있는 저장소일 때만 두 줄 브리프를 넣는다. 읽기만 하고 아무 파일도 만들지 않는다. 노트는 에이전트가 멈추기 전에 `handoff_write`로 직접 쓴다. `hook install`이 그 항목을 전역 설정에 써 넣는다.
 
@@ -93,7 +93,7 @@ ctxmap usage --sessions --root ~/src/my-project             # 세션별 토큰
 | `--json` | 구조화 출력 (텍스트·토큰·trimmed 목록·인덱스 수치) |
 
 환경변수 `CTXMAP_TOKENIZER=chars`를 주면 tiktoken(약 0.3초 임포트)을 건너뛰고 휴리스틱 계수(단어+구두점 ×1.05)를 쓴다. 코드 기준 평균 오차 약 7%다.
-`CTXMAP_NO_LOG=1`이면 사용 기록(`.ctxmap/usage.jsonl`)을 남기지 않는다(벤치마크용).
+`CTXMAP_NO_LOG=1`이면 사용 기록(`.cache/ctxmap/usage.jsonl`)을 남기지 않는다(벤치마크용).
 
 ## 구조
 
@@ -102,7 +102,7 @@ flowchart LR
     LS["git ls-files<br/>tracked + untracked<br/>.gitignore honoured"] --> TS["tree-sitter<br/>Python · JS · TS"]
     LS -->|"mtime_ns + size"| INC["incremental check"]
     INC --> TS
-    TS --> DB[(".ctxmap/index.db<br/>files · symbols · edges")]
+    TS --> DB[(".cache/ctxmap/index.db<br/>files · symbols · edges")]
     DB --> MAP["map<br/>1,200 tok"]
     DB --> FO["focus<br/>1,800 tok"]
     DB --> FI["find<br/>1,800 tok"]
@@ -263,9 +263,9 @@ ctxmap ui --root . --host 0.0.0.0          # 같은 네트워크의 다른 기�
 
 오른쪽에는 에이전트가 받는 팩이 나온다. 아무것도 고르지 않으면 `ctxmap map` 팩(1,200토큰 예산), 노드를 고르면 그 심볼의 `ctxmap focus` 팩(모듈 노드는 그 파일의 팩)(1,800토큰)이다. 몇 토큰이 들었는지, 섹션마다 몇 토큰이고 들어갔는지 예산을 넘어 빠졌는지를 보여 주고, 들어간 섹션은 눌러서 본문을 펼친다. 같은 이름의 정의가 여럿이라 이름으로 부르면 다른 정의가 잡히는 경우에도 알려 준다.
 
-색인을 **읽기 전용**으로만 연다. `.ctxmap/index.db`는 `mode=ro`라 뷰어를 띄워 둬도 색인 파일이 생기거나 바뀌지 않는다(팩도 색인을 다시 만들지 않고 지금 색인으로 만든다). 뷰어 프로세스의 `git` 호출은 `GIT_OPTIONAL_LOCKS=0`으로 돌려 git 인덱스를 건드리지 않는다. 읽다 실패하면 화면에 빈 상태만 남는다.
+색인을 **읽기 전용**으로만 연다. `.cache/ctxmap/index.db`는 `mode=ro`라 뷰어를 띄워 둬도 색인 파일이 생기거나 바뀌지 않는다(팩도 색인을 다시 만들지 않고 지금 색인으로 만든다). 뷰어 프로세스의 `git` 호출은 `GIT_OPTIONAL_LOCKS=0`으로 돌려 git 인덱스를 건드리지 않는다. 읽다 실패하면 화면에 빈 상태만 남는다.
 
-* `--root`의 레포에 더해, 같은 부모 디렉터리에서 `.ctxmap/index.db`를 가진 형제 프로젝트가 레포 목록에 오른다. 색인이 없는 루트도 "색인 없음"으로 올라오고, 고르면 `ctxmap map`을 한 번 돌리라는 안내가 뜬다.
+* `--root`의 레포에 더해, 같은 부모 디렉터리에서 `.cache/ctxmap/index.db`를 가진 형제 프로젝트가 레포 목록에 오른다. 색인이 없는 루트도 "색인 없음"으로 올라오고, 고르면 `ctxmap map`을 한 번 돌리라는 안내가 뜬다.
 * 왼쪽은 심볼 그래프다(캔버스, 힘 기반 배치). 노드 크기는 연결 수, 색은 파일이다(심볼이 많은 파일 8개가 제 색을 받고, 나머지는 회색, 테스트는 옅은 회색. 왼쪽 아래에 색 풀이. 선은 호출하는 쪽 파일의 색), 고리는 모듈, 테두리는 작업 중 파일이다. 노드를 누르면 호출자·피호출자·테스트만 남고 나머지는 흐려지며, 선에는 방향 화살표가 붙는다. 끌어서 옮기고, 휠로 확대, 더블클릭으로 전체 보기.
 * `/`로 검색해 Enter·Shift+Enter로 일치하는 노드를 차례로 고르고, Esc로 고른 것을 푼다(오른쪽은 레포 지도 팩으로 돌아간다). 그래프에 드는 심볼은 허브와 `git status`가 짚은 작업 중 파일을 씨앗으로 최대 180개다.
 * 엣지는 이름만 들고 있으므로, 같은 파일에서 못 찾으면 **같은 언어 계열**(`.py/.pyi`끼리, `.js/.jsx/.ts/.tsx`끼리) 안에서만 이름을 잇는다 — Python `dict.get()`이 JS의 `get`에 이어지지 않는다.
@@ -280,16 +280,16 @@ HTTP로는 네 개만 연다.
 
 색인이 없거나(`reason: "missing"`) 이름이 틀리면(`reason: "unknown"`) 200과 함께 `available: false`와 빈 그래프를 준다. `ui`는 `cli`가 `ui` 서브커맨드를 실행할 때만 임포트되므로 `map`·`focus`·`find`·`serve`는 이 모듈을 아예 로드하지 않는다.
 
-## 사용 기록 — `.ctxmap/usage.jsonl`과 `stats`
+## 사용 기록 — `.cache/ctxmap/usage.jsonl`과 `stats`
 
-`map`·`focus`·`find`는 실행될 때마다 `.ctxmap/usage.jsonl`에 한 줄을 덧붙인다. CLI든 MCP든 같은 자리에 쌓이고 `source`로 구분한다.
+`map`·`focus`·`find`는 실행될 때마다 `.cache/ctxmap/usage.jsonl`에 한 줄을 덧붙인다. CLI든 MCP든 같은 자리에 쌓이고 `source`로 구분한다.
 
 ```json
 {"ts": "2026-12-11T20:33:00+09:00", "cmd": "find", "target": "handle", "tokens": 979, "ms": 180, "source": "cli"}
 ```
 
 인덱스(`index.db`)는 캐시라서 깨지면 통째로 재구축되지만, 기록은 별도 append-only 파일이라 인덱스를 지워도 살아남는다. 쓰기가 실패해도(읽기 전용 체크아웃·디스크 가득) 쿼리는 그대로 돌아가고, 깨진 줄은 읽을 때 건너뛴다.
-`CTXMAP_NO_LOG=1`이면 아예 남기지 않는다. 추적 대상도 아니다(`.ctxmap/`은 `.gitignore`·인덱서 양쪽에서 제외).
+`CTXMAP_NO_LOG=1`이면 아예 남기지 않는다. 추적 대상도 아니다(`.cache/ctxmap/`은 `.gitignore`·인덱서 양쪽에서 제외).
 
 `ctxmap stats`는 인덱스 수치 아래에 누적 사용량을 함께 보여 준다. 기록이 없으면 0회라고 알린다.
 
@@ -302,7 +302,7 @@ usage       8 calls · avg 446 tok · avg 306 ms (cli 8)
 
 ### `--sessions` — 세션별로 묶기
 
-`SessionStart` 후크가 `.ctxmap/session`에 대화 id를 남기면(이미 `.ctxmap/`이 있는 저장소에서만), 각 기록에 `session`·`agent`가 붙는다. `ctxmap usage`는 최신 세션 한 줄을, `--sessions`는 세션마다 호출 수·토큰 합계·시간 범위를, `--current`는 지금 세션만 보여 준다.
+`SessionStart` 후크가 `.cache/ctxmap/session`에 대화 id를 남기면(이미 `.cache/ctxmap/`이 있는 저장소에서만), 각 기록에 `session`·`agent`가 붙는다. `ctxmap usage`는 최신 세션 한 줄을, `--sessions`는 세션마다 호출 수·토큰 합계·시간 범위를, `--current`는 지금 세션만 보여 준다.
 
 ## 세션 인수인계 — `handoff`와 `hook`
 
@@ -340,10 +340,10 @@ note docs/HANDOFF.md · baseline 482e5b6 (+0 commits) · written 36s ago
 - **stale**은 기준선 커밋이 더 이상 설명하지 못하는 전부다: 그 뒤의 커밋, 스테이지·언스테이지 수정, 추적되지 않는 새 파일. `git diff <커밋>`는 untracked 파일을 못 보므로 `git status --porcelain`을 합친다.
 - **gone**/**new**는 노트의 `건드린 파일` 목록과 지금 트리를 비교한다. 없어진 경로에는 같은 디렉토리에서 이름이 가장 가까운 파일 하나를 후보로 붙인다(`difflib`, 0.6).
 - **check** 줄이 이 기능의 요점이다: 다음 한 수가 부르는 파일·심볼이 이미 바뀐 목록에 있으면, 지난 세션이 말없이 끝낸 것일 수 있다.
-- 노트 파일 자체와 `.ctxmap/`은 세 목록에서 모두 뺀다. 안 그러면 노트가 자기 자신을 작업 중인 파일로 계속 보고한다.
+- 노트 파일 자체와 `.cache/ctxmap/`은 세 목록에서 모두 뺀다. 안 그러면 노트가 자기 자신을 작업 중인 파일로 계속 보고한다.
 - `--check`는 한 줄만 찍고 낡았으면 종료코드 1(pre-commit·CI), 저장소 밖에서는 0. `--json`은 같은 내용을 데이터로. 기본 출력은 12줄 상한, `--full`이면 전부.
 
-기준선 커밋은 `.ctxmap/index.db`의 `meta` 테이블과 노트 첫 주석 두 곳에 있다. 인덱스는 재구축되는 캐시이므로 오래 남는 사본은 노트다. `.ctxmap/`을 지워도 다음 실행이 파일에서 커밋을 다시 읽는다.
+기준선 커밋은 `.cache/ctxmap/index.db`의 `meta` 테이블과 노트 첫 주석 두 곳에 있다. 인덱스는 재구축되는 캐시이므로 오래 남는 사본은 노트다. `.cache/ctxmap/`을 지워도 다음 실행이 파일에서 커밋을 다시 읽는다.
 
 ### 쓰기 — 에이전트가 직접
 
@@ -371,7 +371,7 @@ ctxmap hook session-start                        # Claude Code (stdin JSON)
 ctxmap hook session-start --agent antigravity    # Antigravity: {"injectSteps": [...]}
 ```
 
-후크는 에이전트가 여는 모든 폴더(홈 디렉토리 포함)에서 돈다. 그래서 읽기만 한다: `docs/HANDOFF.md`가 있는 저장소에서만 브리프를 찍고, `.ctxmap/`이 이미 있는 곳에서만 `.ctxmap/session`을 갱신하며, 그 밖에는 아무 파일도 만들지 않는다. 페이로드의 `cwd`는 저장소 루트까지 올려서 쓴다. 종료코드는 항상 0이다.
+후크는 에이전트가 여는 모든 폴더(홈 디렉토리 포함)에서 돈다. 그래서 읽기만 한다: `docs/HANDOFF.md`가 있는 저장소에서만 브리프를 찍고, `.cache/ctxmap/`이 이미 있는 곳에서만 `.cache/ctxmap/session`을 갱신하며, 그 밖에는 아무 파일도 만들지 않는다. 페이로드의 `cwd`는 저장소 루트까지 올려서 쓴다. 종료코드는 항상 0이다.
 
 `ctxmap hook stop`은 예전 버전이 설치한 Stop·PreCompact·Codex `notify` 항목이 매 턴 실패하지 않도록 남겨 둔 빈 명령이다. `hook install`을 다시 돌리면 그 항목이 지워진다.
 
@@ -404,7 +404,7 @@ ctxmap hook uninstall                          # ctxmap 항목만 제거, 다른
 
 ### 색인하지 않는 것
 
-파서가 없는 언어(Go·Rust·Kotlin 등)의 파일은 `## Not indexed (no parser)` 한 줄로 개수만 알린다. 그 줄이 없으면 Go 서비스가 Python 클라이언트 저장소처럼 보인다. 저장소에 커밋된 서드파티 코드(`*.min.js`, `vendor/`·`third_party/` 아래)는 색인하지 않는다. `.ctxmap/`에는 `*` 한 줄짜리 `.gitignore`를 두어 저장소 설정을 건드리지 않고 `git status`에서 빠진다.
+파서가 없는 언어(Go·Rust·Kotlin 등)의 파일은 `## Not indexed (no parser)` 한 줄로 개수만 알린다. 그 줄이 없으면 Go 서비스가 Python 클라이언트 저장소처럼 보인다. 저장소에 커밋된 서드파티 코드(`*.min.js`, `vendor/`·`third_party/` 아래)는 색인하지 않는다. `.cache/ctxmap/`에는 `*` 한 줄짜리 `.gitignore`를 두어 저장소 설정을 건드리지 않고 `git status`에서 빠진다. `.cache/` 아래에 두는 것은 캐시를 걸러 내는 도구(Orca의 워크트리 삭제 창 등)가 다시 만들 수 있는 폴더로 보게 하려는 것이다. 예전 `.ctxmap/`은 ctxmap이 그 저장소를 처음 열 때 이리로 옮긴다.
 
 표준 라이브러리로 가는 호출은 엣지가 되지 않는다. `Path(p).resolve()`·`datetime.now()`처럼 표준 라이브러리 import가 묶은 이름 위의 호출, 그리고 `resolve`·`read`·`close`·`send` 같은 Path·파일·로깅 메서드 이름을 `self`/`this`가 아닌 수신자에서 부른 호출이다. 저장소 클래스의 같은 이름 메서드를 `store.read()`로 부른 호출도 함께 빠지는 대가가 있다.
 
@@ -512,7 +512,7 @@ ctxmap/
   ctxmap/find.py          rg/git/python 검색, 심볼 그룹핑·랭킹, find 페이로드
   ctxmap/render.py        토큰 계수·예산 절단
   ctxmap/gitx.py          git log·status 조회
-  ctxmap/usage.py         .ctxmap/usage.jsonl 사용 기록(append)·집계, .ctxmap/session
+  ctxmap/usage.py         .cache/ctxmap/usage.jsonl 사용 기록(append)·집계, .cache/ctxmap/session
   ctxmap/handoff.py       docs/HANDOFF.md: 쓰기·읽기·움직임·--brief
   ctxmap/hooks.py         hook session-start, install/uninstall: 전역 설정 병합·백업·복원
   ctxmap/mcp_server.py    stdio JSON-RPC MCP 서버 (map/focus/find) + `instructions`

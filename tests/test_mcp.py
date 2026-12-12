@@ -58,7 +58,7 @@ def test_stdio_uses_configured_root_and_refreshes_source(repo, tmp_path, monkeyp
 
     def stdin():
         yield request(1, "parse")
-        assert not (elsewhere / ".ctxmap").exists()
+        assert not (elsewhere / ".cache" / "ctxmap").exists()
         write(repo, "app/core.py", "def parse(text):\n    return 'updated_value'\n")
         yield request(2, "parse")
         yield request(3, "other", elsewhere)

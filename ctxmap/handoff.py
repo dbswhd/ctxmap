@@ -7,7 +7,7 @@ and review see what was claimed and what happened afterwards - which a row in th
 index could never show.
 
 The index only caches which commit the note was written against (`handoff_commit`,
-`handoff_at` in the existing `meta` table).  `.ctxmap/index.db` is a rebuildable
+`handoff_at` in the existing `meta` table).  `.cache/ctxmap/index.db` is a rebuildable
 cache, so both values are repeated in the note's first comment: delete the cache and
 the baseline is read back out of `docs/HANDOFF.md` itself.
 
@@ -41,7 +41,7 @@ from . import gitx, store
 
 NOTE = "docs/HANDOFF.md"
 PLACEHOLDER = "_(자동 — 이어받는 세션이 채움)_"  # left in notes the removed --auto wrote; read as empty
-_SKIP_PREFIXES = (".ctxmap/",)
+_SKIP_PREFIXES = store.SKIP_PREFIXES
 BRIEF_CHARS = 320  # ~120 tokens without importing a tokenizer; this runs in a hook
 
 # (key, heading `--set` writes, headings accepted when reading)

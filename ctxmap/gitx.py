@@ -75,7 +75,7 @@ def file_diffs(root: Path, path: str, status: str) -> list[tuple[str, str]]:
 # --------------------------------------------------------------------------- #
 # working tree
 # --------------------------------------------------------------------------- #
-_SKIP_PREFIXES = (".ctxmap/",)  # the index lives here and is not "work in progress"
+_SKIP_PREFIXES = (".cache/ctxmap/", ".ctxmap/")  # the index lives here and is not "work in progress"
 
 
 def _status_label(x: str, y: str) -> str:

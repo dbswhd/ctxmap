@@ -58,7 +58,7 @@ def test_focus_excludes_secret_ignored_and_non_text_paths(indexed, tmp_path):
 
     for target in ("deploy/.env", "deploy/.env.production:1", "asset.bin", "ignored.txt",
                    "link.txt", "secret.txt", "../outside.txt", str(outside), ".git/config",
-                   ".ctxmap/index.db"):
+                   ".cache/ctxmap/index.db"):
         assert query.focus_payload(repo, conn, target, check)["kind"] == "missing", target
 
 

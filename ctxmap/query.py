@@ -839,7 +839,7 @@ def _text_file_focus(root: Path, target: str) -> dict | None:
         rel = relative.as_posix()
         parts = (part.casefold() for part in relative.parts)
         if any(
-            part in (".git", ".ctxmap", ".env") or part.startswith(".env.") for part in parts
+            part in (".git", ".ctxmap", ".cache", ".env") or part.startswith(".env.") for part in parts
         ):
             return None
         store.source_stat(root, rel)

@@ -1,4 +1,4 @@
-"""Usage records: `map`/`focus`/`find` append to `.ctxmap/usage.jsonl`; `stats` totals it.
+"""Usage records: `map`/`focus`/`find` append to `.cache/ctxmap/usage.jsonl`; `stats` totals it.
 
 The index is a cache that can be thrown away and rebuilt, so the log lives in its
 own append-only file - these tests check it is written on every run (CLI and
@@ -145,9 +145,9 @@ def test_records_survive_a_rebuilt_index(indexed):
     repo, conn, _ = indexed
     conn.close()
     cli._map_text(str(repo), 1200)
-    (repo / ".ctxmap" / "index.db").unlink()          # cache gone, log stays
+    (repo / ".cache" / "ctxmap" / "index.db").unlink()          # cache gone, log stays
     cli._map_text(str(repo), 1200)
-    assert (repo / ".ctxmap" / "index.db").exists()
+    assert (repo / ".cache" / "ctxmap" / "index.db").exists()
     assert [r["cmd"] for r in _records(repo)] == ["map", "map"]
 
 

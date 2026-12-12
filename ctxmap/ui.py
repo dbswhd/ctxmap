@@ -1,7 +1,7 @@
 """`ctxmap ui`: a local, read-only graph viewer served to the browser.
 
-Nothing here writes.  `.ctxmap/index.db` is opened with `mode=ro` (a missing
-file is not created, a missing `.ctxmap/` directory is not made), `git status`
+Nothing here writes.  `.cache/ctxmap/index.db` is opened with `mode=ro` (a missing
+file is not created, a missing `.cache/ctxmap/` directory is not made), `git status`
 runs with `--no-optional-locks` so the git index is not refreshed behind the
 user's back, and a failed read only turns into an empty screen.
 
@@ -48,7 +48,7 @@ STATIC_TYPES = {".js": "text/javascript; charset=utf-8", ".css": "text/css; char
 # ---------- 인덱스 읽기(읽기 전용) ----------
 
 def db_path(root) -> Path:
-    return Path(root) / ".ctxmap" / "index.db"
+    return Path(root) / store.INDEX_DIR / "index.db"
 
 
 def _connect(path: Path):
@@ -120,7 +120,7 @@ def repo_info(root: Path) -> dict:
 
 
 def discover(root) -> list[dict]:
-    """`--root` 자신 + 같은 부모 디렉터리에서 `.ctxmap/index.db`를 가진 형제 프로젝트.
+    """`--root` 자신 + 같은 부모 디렉터리에서 `.cache/ctxmap/index.db`를 가진 형제 프로젝트.
 
     색인이 아직 없는 루트도 `available: false`로 함께 준다. 그래야 화면이 그 레포를 고를 수 있고
     "ctxmap map을 한 번 돌리세요"라는 빈 상태 안내를 띄울 수 있다.
