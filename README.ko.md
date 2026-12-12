@@ -36,7 +36,7 @@
 8. **`handoff`** — 세션을 끊기 전에 `docs/HANDOFF.md`(목표·지금까지·다음 한 수·건드린 파일·정한 것·열린 것·금지)를 남기고, 다음 세션이 그 뒤로 무엇이 움직였는지(커밋·미커밋·새 파일·없어진 파일)와 **"다음 한 수"가 이미 되어 있는지**를 한 번에 본다.
 9. **`hook`** — Claude Code·Antigravity의 `SessionStart`에서 노트가 있는 저장소일 때만 두 줄 브리프를 넣는다. 읽기만 하고 아무 파일도 만들지 않는다. 노트는 에이전트가 멈추기 전에 `handoff_write`로 직접 쓴다. `hook install`이 그 항목을 전역 설정에 써 넣는다.
 
-파서는 tree-sitter로 Python/JS/TS를 읽고, 검색은 ripgrep이 있으면 쓰고 없으면 `git grep`, 그다음 순수 파이썬으로 내려간다.
+파서는 tree-sitter로 Python/JS/TS/Swift를 읽고, 검색은 ripgrep이 있으면 쓰고 없으면 `git grep`, 그다음 순수 파이썬으로 내려간다.
 `tiktoken`이 있으면 cl100k_base로 토큰을 세고, 없거나 오프라인이면 휴리스틱 계수로 폴백한다.
 
 ## 설치
@@ -404,7 +404,7 @@ ctxmap hook uninstall                          # ctxmap 항목만 제거, 다른
 
 ### 색인하지 않는 것
 
-파서가 없는 언어(Swift·Go·Rust 등)의 파일은 `## Not indexed (no parser)` 한 줄로 개수만 알린다. 그 줄이 없으면 Swift 앱이 Python 서버 저장소처럼 보인다. 저장소에 커밋된 서드파티 코드(`*.min.js`, `vendor/`·`third_party/` 아래)는 색인하지 않는다. `.ctxmap/`에는 `*` 한 줄짜리 `.gitignore`를 두어 저장소 설정을 건드리지 않고 `git status`에서 빠진다.
+파서가 없는 언어(Go·Rust·Kotlin 등)의 파일은 `## Not indexed (no parser)` 한 줄로 개수만 알린다. 그 줄이 없으면 Go 서비스가 Python 클라이언트 저장소처럼 보인다. 저장소에 커밋된 서드파티 코드(`*.min.js`, `vendor/`·`third_party/` 아래)는 색인하지 않는다. `.ctxmap/`에는 `*` 한 줄짜리 `.gitignore`를 두어 저장소 설정을 건드리지 않고 `git status`에서 빠진다.
 
 표준 라이브러리로 가는 호출은 엣지가 되지 않는다. `Path(p).resolve()`·`datetime.now()`처럼 표준 라이브러리 import가 묶은 이름 위의 호출, 그리고 `resolve`·`read`·`close`·`send` 같은 Path·파일·로깅 메서드 이름을 `self`/`this`가 아닌 수신자에서 부른 호출이다. 저장소 클래스의 같은 이름 메서드를 `store.read()`로 부른 호출도 함께 빠지는 대가가 있다.
 
@@ -480,7 +480,8 @@ source(대상 본문)  >  callers/callees(깊이 1, 실제 스니펫)  >  tests 
 ## 한계 (의도적으로 남긴 것)
 
 * **이름 기반 해석**: `self.x()` / `obj.x()`의 수신자 타입을 모른다. 같은 이름이 여러 곳에 있으면 `[also matched]`로 후보를 알리고, import 관계·언어·정의 위치로 최선을 고른다.
-* **Python/JS/TS만**: 그 외 언어는 인덱스에서 제외된다(파일 목록에도 안 들어감).
+* **Python/JS/TS/Swift만**: 그 외 언어는 색인하지 않고, `map`이 파일 수만 한 줄로 알린다.
+* **Swift는 더 거칠다**: 한 타깃의 파일은 import 없이 서로를 보므로, 같은 이름 호출을 거르는 import 확인이 듣지 않는다(저장소 전체를 한 모듈로 본다). SwiftUI 수식어, Foundation·컬렉션 메서드, 프레임워크 수신자(`context.fetch`, `FileManager…`)는 기록하지 않는다. `Type.method()`는 그 타입의 메서드로 잇고, 그 밖의 `x.method()`는 그 이름의 메서드를 가진 클래스가 하나일 때만 잇는다. `extension`의 멤버는 원래 타입 아래로 들어간다. 수신자 타입까지 정확히 풀려면 Xcode 색인(SourceKit)이 필요하고, 그러려면 빌드가 있어야 한다.
 * **미추적 파일 포함**: 새 파일은 인덱싱되지만 `find --backend git`(`git grep`)만은 추적 파일 안에서만 찾는다. `rg`/`python` 백엔드는 미추적 파일도 검색한다.
 * **인덱스는 캐시**다. SQLite가 손상을 확인하면 인덱스를 다시 만들고 `usage.jsonl`은 보존한다. 쓰기 잠금 충돌은 오류로 표시한다.
 * 파일 포커스에서 호출자 섹션은 예산이 빠듯하면 잘린다(아웃라인+핵심 본문이 우선).
@@ -492,7 +493,7 @@ source(대상 본문)  >  callers/callees(깊이 1, 실제 스니펫)  >  tests 
 ## 개발
 
 ```bash
-.venv/bin/python -m pytest tests -q          # 198개
+.venv/bin/python -m pytest tests -q          # 202개
 .venv/bin/python bench.py .                  # 위 실측 수치
 python samples/make_samples.py               # samples/ 재생성
 python docs/make_preview.py --root .         # 미리보기 이미지 2장 재생성
@@ -506,7 +507,7 @@ ctxmap/
   ctxmap/__main__.py      python -m ctxmap
   ctxmap/cli.py           argparse: map/focus/find/index/stats/serve/ui
   ctxmap/store.py         스키마·증분 갱신·tests 엣지·카운트 캐시
-  ctxmap/langs.py         tree-sitter 추출(Python/JS/TS): 심볼·calls·imports·inherits
+  ctxmap/langs.py         tree-sitter 추출(Python/JS/TS/Swift): 심볼·calls·imports·inherits
   ctxmap/query.py         map/focus 페이로드, 심볼 해석, 노이즈·유틸 필터, 1-hop~3-hop 테스트
   ctxmap/find.py          rg/git/python 검색, 심볼 그룹핑·랭킹, find 페이로드
   ctxmap/render.py        토큰 계수·예산 절단
@@ -517,7 +518,7 @@ ctxmap/
   ctxmap/mcp_server.py    stdio JSON-RPC MCP 서버 (map/focus/find) + `instructions`
   ctxmap/ui.py            `ctxmap ui`: 읽기 전용 HTTP 뷰어(색인 펼치기·노드 고르기)
   ctxmap/ui_static/       뷰어 정적 자산 ctxmap.js·ctxmap.css (패키지에 포함)
-  tests/                  pytest 198개 (증분·tests 엣지·예산·추출·MCP·find·백엔드·미추적·작업트리·downstream 본문·유틸 필터·사용 기록·handoff·hook·UI)
+  tests/                  pytest 202개 (증분·tests 엣지·예산·추출·MCP·find·백엔드·미추적·작업트리·downstream 본문·유틸 필터·사용 기록·handoff·hook·UI)
   bench.py                실측 스크립트
   samples/                데모 프로젝트에서 뽑은 실제 출력 3개 + 재생성 스크립트
   docs/                   미리보기 이미지 2장 + 재생성 스크립트

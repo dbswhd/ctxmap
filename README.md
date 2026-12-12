@@ -36,7 +36,7 @@ An agent asked "where is `focus_payload` built, and what calls it?" does roughly
 - **`handoff`** — a session that is about to be cut short writes `docs/HANDOFF.md` (goal, done, next step, files, decisions, open questions, prohibitions). The next session reads it back with what changed since: staged, uncommitted, untracked and gone files, plus the one line that matters — is the "next step" the note names already in the tree?
 - **`hook`** — a `SessionStart` hook for Claude Code and Antigravity that prints the two-line brief in a repository that has a note. It only reads and creates no file; the agent writes the note itself with `handoff_write` before it stops. `hook install` writes the entry into each tool's global config.
 
-Parsing is tree-sitter for Python, JavaScript and TypeScript. Token counting uses `tiktoken`'s `cl100k_base` when it is installed, otherwise a heuristic that stays within about 7% on source code.
+Parsing is tree-sitter for Python, JavaScript, TypeScript and Swift. Token counting uses `tiktoken`'s `cl100k_base` when it is installed, otherwise a heuristic that stays within about 7% on source code.
 
 ## Install
 
@@ -329,14 +329,15 @@ The graph takes hub symbols and files you are editing as seeds, then grows to 18
 
 ## What is not indexed
 
-Source in a language with no parser (Swift, Go, Rust, ...) gets one `## Not indexed (no parser)` line in `map` with its file counts, so a Swift app does not read as its Python server. Committed third-party code (`*.min.js`, anything under `vendor/` or `third_party/`) is skipped. `.ctxmap/` carries its own one-line `*` `.gitignore`, so it stays out of `git status` without touching the repository's file.
+Source in a language with no parser (Go, Rust, Kotlin, ...) gets one `## Not indexed (no parser)` line in `map` with its file counts, so a Go service does not read as its Python client. Committed third-party code (`*.min.js`, anything under `vendor/` or `third_party/`) is skipped. `.ctxmap/` carries its own one-line `*` `.gitignore`, so it stays out of `git status` without touching the repository's file.
 
 Calls into the standard library make no edge: a call on a name a standard-library import bound (`Path(p).resolve()`, `datetime.now()`), and a Path / file / logging method name (`resolve`, `read`, `close`, `send`, ...) called on anything but `self`/`this`. The price is that `store.read()` on a repo class with a `read` method is dropped too.
 
 ## Limits, on purpose
 
 - **Names, not types.** `self.x()` and `obj.x()` are resolved by name. When several definitions share a name, the pack lists the alternatives as `[also matched]` and picks by import, language and file. A method call (`obj.x()`, not `module.x()`) only reaches methods: the caller's own class first in its file, and no edge at all when classes in other files both define `x`. Built-in container and string methods (`d.get()`, `items`, `append`, `join`, JS `map`, `push`, …) called on anything but `self`/`this` or an imported module are not recorded, so they never pile onto a class that happens to define `get`. Dynamic dispatch is missed.
-- **Python, JavaScript and TypeScript.** Other languages are not indexed at all — they do not appear in `map` either.
+- **Python, JavaScript, TypeScript and Swift.** Other languages are not indexed; `map` counts their files in one line.
+- **Swift is coarser.** Files of one target see each other without an import, so the import check that drops same-named calls elsewhere cannot help: the whole repository counts as one module. SwiftUI modifiers, Foundation / collection methods and framework receivers (`context.fetch`, `FileManager…`) are not recorded; `Type.method()` picks that type's method; any other `x.method()` reaches a method only when one class defines it. An `extension` adds its members to the type it extends. A Xcode index (SourceKit) would resolve receivers exactly, at the cost of a build.
 - **Untracked files split.** New files are indexed immediately, but `find --backend git` searches only tracked files; `rg` and `python` backends include them.
 - **The index is a cache, not a database.** Speed was chosen over durability; a damaged index is rebuilt, and `usage.jsonl` is kept separately so history survives a rebuild.
 - **A tight budget drops sections.** Callers can disappear from a file focus when the outline and the main bodies do not fit. The footer always names what was dropped.
@@ -346,7 +347,7 @@ Calls into the standard library make no edge: a call on a name a standard-librar
 ## Development
 
 ```bash
-.venv/bin/python -m pytest tests -q          # 198 tests
+.venv/bin/python -m pytest tests -q          # 202 tests
 .venv/bin/python bench.py .                  # the numbers above
 python samples/make_samples.py               # regenerate samples/ from a throwaway demo project
 python docs/make_preview.py --root .         # regenerate the two images above
@@ -358,7 +359,7 @@ python docs/make_preview.py --root .         # regenerate the two images above
 ctxmap/
   ctxmap/cli.py           argparse: map / focus / find / index / stats / serve / ui
   ctxmap/store.py         schema, incremental update, tests edges, counter cache
-  ctxmap/langs.py         tree-sitter extraction for Python, JS and TS
+  ctxmap/langs.py         tree-sitter extraction for Python, JS, TS and Swift
   ctxmap/query.py         map and focus payloads, symbol resolution, noise and utility filters
   ctxmap/find.py          ripgrep / git grep / python search, grouping and ranking
   ctxmap/render.py        token counting and budget trimming
@@ -369,7 +370,7 @@ ctxmap/
   ctxmap/mcp_server.py    MCP over stdio
   ctxmap/ui.py            read-only HTTP viewer
   ctxmap/ui_static/       viewer assets, packaged with the module
-  tests/                  pytest, 198 tests
+  tests/                  pytest, 202 tests
   samples/                real output from a demo project, plus the script that makes it
   docs/                   preview images and the script that draws them
   bench.py                measurement script

@@ -131,3 +131,66 @@ def test_pick_definition_splits_same_named_methods_by_owner():
     assert langs.pick_definition([fn], "app/query.py", member=True) is None  # same file too
     # never across languages
     assert langs.pick_definition([d("static/app.js", "readColors.get")], "ctxmap/query.py") is None
+
+
+SWIFT = b'''import SwiftUI
+
+protocol Store { func load(id: Int) -> Item }
+
+final class LibraryStore: ObservableObject, Store {
+    init(api: API) { self.api = api }
+    func load(id: Int) -> Item { return api.fetch(id: id) }
+    static func shared() -> LibraryStore { LibraryStore(api: .live) }
+}
+
+extension LibraryStore {
+    func refresh() async throws { _ = try context.fetch(d); self.load(id: 1) }
+}
+
+struct ContentView: View {
+    var body: some View {
+        VStack { Text("hi").padding().onAppear { store.refresh() } }
+    }
+}
+
+func topLevel(x: Int) -> Int { ExamScope.pages(x) + helper(x) }
+'''
+
+
+def test_swift_types_extensions_and_calls():
+    syms, edges = langs.extract(SWIFT, "swift", "App/Library.swift")
+    quals = {s.qualname: s.kind for s in syms}
+    assert quals["LibraryStore"] == "class" and quals["ContentView"] == "class" and quals["Store"] == "class"
+    assert quals["LibraryStore.init"] == quals["LibraryStore.refresh"] == "function"  # extension member
+    assert list(quals).count("LibraryStore") == 1  # the extension is not a second symbol
+    calls = {(syms[e.src].qualname, e.dst_name, e.member, e.owner) for e in edges if e.kind == "calls"}
+    assert ("LibraryStore.refresh", "load", True, "") in calls  # self.load
+    assert ("ContentView", "refresh", True, "") in calls
+    assert ("topLevel", "pages", True, "ExamScope") in calls  # the receiver names the type
+    assert ("topLevel", "helper", False, "") in calls
+    names = {e.dst_name for e in edges if e.kind == "calls"}
+    assert not names & {"padding", "onAppear", "VStack", "Text"}  # SwiftUI views and modifiers
+    assert ("LibraryStore.refresh", "fetch", True, "") not in calls  # context.fetch is SwiftData's
+    assert ("LibraryStore.load", "fetch", True, "") in calls  # api.fetch may be the repo's
+    inherits = {e.dst_name for e in edges if e.kind == "inherits"}
+    assert {"ObservableObject", "Store", "View"} <= inherits
+    assert langs.is_test_path("Packages/Kit/Tests/KitTests/StoreTests.swift")
+
+
+def test_a_type_named_receiver_picks_that_types_method():
+    cands = [{"file": "A.swift", "qualname": "Models.pages"}, {"file": "B.swift", "qualname": "ExamScope.pages"}]
+    assert langs.pick_definition(cands, "C.swift", "f", member=True) is None  # two classes: ambiguous
+    assert langs.pick_definition(cands, "C.swift", "f", member=True, owner="ExamScope")["file"] == "B.swift"
+
+
+def test_a_swiftui_app_is_an_entry_point(tmp_path):
+    from ctxmap import query, store
+    (tmp_path / "App").mkdir()
+    (tmp_path / "App" / "StudyApp.swift").write_text(
+        "import SwiftUI\n\n@main\nstruct StudyApp: App {\n    var body: some Scene { WindowGroup { V() } }\n}\n")
+    (tmp_path / "App" / "Model.swift").write_text("struct Model { func run() {} }\n")
+    conn = store.connect(tmp_path)
+    store.update(tmp_path, conn)
+    assert query.entry_points(conn)[0]["name"] == "StudyApp"
+    conn.close()
+

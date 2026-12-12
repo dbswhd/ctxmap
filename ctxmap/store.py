@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS edges(
     kind TEXT NOT NULL,
     line INTEGER NOT NULL,
     member INTEGER NOT NULL DEFAULT 0,
+    owner TEXT NOT NULL DEFAULT '',
     UNIQUE(src_id, dst_name, kind, line)
 );
 CREATE INDEX IF NOT EXISTS idx_edges_dst ON edges(dst_name, kind);
@@ -119,6 +120,8 @@ def _init_index(root: str | os.PathLike, conn: sqlite3.Connection) -> None:
         conn.commit()
     elif "member" not in {r[1] for r in conn.execute("PRAGMA table_info(edges)")}:
         conn.execute("ALTER TABLE edges ADD COLUMN member INTEGER NOT NULL DEFAULT 0")  # index from before v2
+    if "owner" not in {r[1] for r in conn.execute("PRAGMA table_info(edges)")}:
+        conn.execute("ALTER TABLE edges ADD COLUMN owner TEXT NOT NULL DEFAULT ''")  # index from before v10
     if not has_alias_index(conn):
         conn.executescript(ALIAS_SCHEMA)
         conn.execute("DELETE FROM meta WHERE key='extractor'")
@@ -288,9 +291,9 @@ def update(root: str | os.PathLike, conn: sqlite3.Connection, full: bool = False
                 if e.dst_module:
                     aliases.append((src, e.dst_name, e.dst_module, e.line, e.kind))
                 else:
-                    rows.append((src, e.dst_name, e.kind, e.line, int(e.member)))
+                    rows.append((src, e.dst_name, e.kind, e.line, int(e.member), e.owner))
         conn.executemany(
-            "INSERT OR IGNORE INTO edges(src_id, dst_name, kind, line, member) VALUES(?,?,?,?,?)", rows
+            "INSERT OR IGNORE INTO edges(src_id, dst_name, kind, line, member, owner) VALUES(?,?,?,?,?,?)", rows
         )
         conn.executemany(
             "INSERT OR IGNORE INTO alias_calls(src_id, dst_name, dst_module, line, kind) VALUES(?,?,?,?,?)",

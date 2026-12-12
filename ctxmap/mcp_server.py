@@ -17,7 +17,7 @@ from . import cli, handoff
 
 PROTOCOL_VERSION = "2024-11-05"
 INSTRUCTIONS = (
-    "Use ctxmap when the answer spans files: changing, debugging or tracing a .py/.js/.ts/.tsx symbol "
+    "Use ctxmap when the answer spans files: changing, debugging or tracing a .py/.js/.ts/.tsx/.swift symbol "
     "with its callers, tests or downstream. Pass the repo root as `root`; "
     "ctxmap_map -> ctxmap_focus -> ctxmap_find. "
     "Keep rg/Read for the smaller jobs: rg to locate plain text, docs or a path, "
@@ -26,7 +26,7 @@ INSTRUCTIONS = (
     "so do not open it again with Read, sed or grep. "
     "Use Read first for a single config or document. "
     "Use the text preview and diff for broader traces. "
-    "Other languages (Swift, Go, ...) are not indexed: read those directly. "
+    "Other languages (Go, Rust, ...) are not indexed: read those directly. "
     "`handoff_read` at session start (skip it when the hook injected the brief), "
     "`handoff_write` before you stop."
 )

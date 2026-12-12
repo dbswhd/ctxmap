@@ -125,6 +125,10 @@ def _import_related(conn: sqlite3.Connection, caller_file: str, target_file: str
     """
     if caller_file == target_file:
         return True
+    if caller_file.endswith(".swift") and target_file.endswith(".swift"):
+        # shortcut: one Swift target sees every file without an import; treat the repo as one module
+        # until targets are read from Package.swift / the Xcode project.
+        return True
     tq = langs.module_qual(target_file)
     tl = tq.rsplit(".", 1)[-1]
     for d in _imports(conn).get(caller_file, ()):
@@ -240,6 +244,7 @@ def util_reason(conn: sqlite3.Connection, definition: dict) -> str | None:
 # --------------------------------------------------------------------------- #
 _ENTRY_NAMES = {"main", "cli", "app", "serve", "manage"}
 _ENTRY_STEMS = {"main", "cli", "app", "__main__", "manage", "server", "run"}
+_SWIFT_APP_RX = re.compile(r"\bstruct\s+\w+\s*:\s*(?:SwiftUI\.)?App\b")
 WORKING_BOOST = 2.0  # hub weight added for a definition in a file `git status` reports
 
 
@@ -269,6 +274,8 @@ def entry_points(conn: sqlite3.Connection, limit: int = 6) -> list[dict]:
                 score += 2
             if "/" not in r["file"]:
                 score += 1
+        elif r["kind"] == "class" and _SWIFT_APP_RX.search(r["sig"] or ""):
+            score += 5  # `@main struct StudyApp: App` - SwiftUI's entry point
         elif r["kind"] == "class" and stem in _ENTRY_STEMS and "/" not in r["file"]:
             score += 1
         if score:
@@ -344,6 +351,8 @@ def hubs(conn: sqlite3.Connection, limit: int = 6,
 
     scored = []
     for r in rows:
+        if _is_test_file(r["def_file"]):
+            continue  # a test helper (`Fake.next`) is never what the repo is built around
         def_lang = langs.detect_lang(r["def_file"])
         files = {
             f for f in callers_by_name.get(r["name"], ())
@@ -383,9 +392,9 @@ def modules(conn: sqlite3.Connection, limit: int = 7) -> list[dict]:
     return sorted(groups.values(), key=lambda g: (-g["symbols"], -g["files"]))[:limit]
 
 
-# Source files ctxmap has no parser for: worth one line, or a Swift app looks like its Python server.
+# Source files ctxmap has no parser for: worth one line, or a Go service looks like its Python client.
 _OTHER_SOURCE = {
-    ".swift", ".go", ".rs", ".java", ".kt", ".kts", ".scala", ".c", ".h", ".cc", ".cpp", ".hpp",
+    ".go", ".rs", ".java", ".kt", ".kts", ".scala", ".c", ".h", ".cc", ".cpp", ".hpp",
     ".m", ".mm", ".cs", ".rb", ".php", ".dart", ".lua", ".ex", ".exs", ".vue", ".svelte",
 }
 
@@ -678,7 +687,8 @@ def _callers(conn: sqlite3.Connection, name: str, skip_id: int | None, exclude_t
             dropped.add(r["id"])
             continue
         if method and not r.get("import_alias"):
-            resolved = langs.pick_definition(defs, r["file"], r["qualname"], member=bool(r.get("member")))
+            resolved = langs.pick_definition(defs, r["file"], r["qualname"], member=bool(r.get("member")),
+                                             owner=r.get("owner") or "")
             if resolved is None or resolved["id"] != target["id"]:
                 dropped.add(r["id"])
                 continue
@@ -1062,6 +1072,8 @@ def _neighbour_sections(conn, root, callers, callees, max_callers, max_callees, 
         if total > len(blocks):
             text += f"\n  … {total - len(blocks)} more callers (raise --max-callers)"
         out.append(("callers", text))
+    elif name_only:  # every caller was a same-named call elsewhere: say so instead of no section
+        out.append(("callers", f"## Callers (0 · +{name_only} name-only matches hidden)"))
 
     if callees:
         same, near, far, missing = [], [], [], []
