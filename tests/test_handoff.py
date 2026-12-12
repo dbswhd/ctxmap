@@ -3,7 +3,7 @@
 What these tests pin down:
 
   * the note is a file, the baseline commit is recorded in `meta` *and* in the note,
-    so deleting `.ctxmap/` does not lose it;
+    so deleting `.cache/ctxmap/` does not lose it;
   * `stale` counts committed and uncommitted changes, `gone`/`new` compare the note's
     own path list, and the note file itself never shows up as work in progress;
   * the direction check notices that the "next step" the note names is already there;
@@ -110,7 +110,7 @@ def test_baseline_comes_back_from_the_note_when_the_cache_is_gone(root):
     import shutil
 
     res = handoff.write_note(root, BODY)
-    shutil.rmtree(root / ".ctxmap")
+    shutil.rmtree(root / ".cache" / "ctxmap")
     again = handoff.payload(root)
     assert again["baseline"] == res["baseline"]
     assert again["baseline_source"] == "note"
@@ -172,7 +172,7 @@ def test_no_self_noise_from_the_note_or_the_cache(root):
     check = handoff.payload(root)
     paths = [r["path"] for r in check["stale"] + check["new"] + check["gone"]]
     assert handoff.NOTE not in paths
-    assert not [p for p in paths if p.startswith(".ctxmap/")]
+    assert not [p for p in paths if p.startswith(".cache/ctxmap/")]
     assert paths == ["app/core.py"]
     assert handoff.NOTE not in handoff.note_files(again["sections"]["files"])
     assert res["baseline"]
@@ -308,7 +308,7 @@ def test_hook_stop_is_a_no_op_for_old_configs(root, capsys):
     assert cli.main(["hook", "stop", "--agent", "antigravity", "--root", str(root)]) == 0
     assert capsys.readouterr().out.strip() == "{}"  # Antigravity wants JSON on Stop
     assert not (root / handoff.NOTE).exists()
-    assert not (root / ".ctxmap").exists()
+    assert not (root / ".cache" / "ctxmap").exists()
 
 
 def test_hook_session_start_creates_nothing_where_there_is_no_note(root, tmp_path, monkeypatch, capsys):
@@ -320,7 +320,7 @@ def test_hook_session_start_creates_nothing_where_there_is_no_note(root, tmp_pat
         assert cli.main(["hook", "session-start"]) == 0
         assert capsys.readouterr().out == ""
         assert not (where / "docs").exists()
-        assert not (where / ".ctxmap").exists()
+        assert not (where / ".cache" / "ctxmap").exists()
 
 
 def test_hook_session_start_pulls_a_subdirectory_up_to_the_repo_root(root, monkeypatch, capsys):

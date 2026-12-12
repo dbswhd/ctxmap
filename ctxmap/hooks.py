@@ -40,7 +40,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from . import gitx, handoff, usage
+from . import gitx, handoff, store, usage
 
 AGENTS = ("claude", "codex", "antigravity")
 
@@ -556,7 +556,7 @@ def run(event: str, agent: str = "claude", root: str = "") -> int:
     """Always exit 0 and never create a file: this runs in every folder an agent opens.
 
     `session-start` prints the brief when the repo has a note, and records the session id
-    only where `.ctxmap/` already exists.  `stop` is a no-op kept so a config an older
+    only where `.cache/ctxmap/` already exists.  `stop` is a no-op kept so a config an older
     ctxmap installed does not fail every turn until `ctxmap hook install` cleans it up.
     """
     try:
@@ -566,7 +566,7 @@ def run(event: str, agent: str = "claude", root: str = "") -> int:
             return 0
         data = stdin_payload()
         where = _root_from(data, root)
-        if (where / ".ctxmap").is_dir():
+        if store.index_dir(where).is_dir():
             usage.note_session(where, agent, data)
         text = handoff.brief(handoff.payload(where)) if (where / handoff.NOTE).is_file() else ""
         if agent == "antigravity":

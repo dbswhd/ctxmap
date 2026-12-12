@@ -144,8 +144,8 @@ def test_map_names_source_it_cannot_parse_and_skips_vendored_code(indexed):
 
 def test_the_index_folder_ignores_itself(indexed):
     repo, _, _ = indexed
-    assert (repo / ".ctxmap" / ".gitignore").read_text(encoding="utf-8") == "*\n"
-    assert ".ctxmap" not in _status(repo)
+    assert (repo / ".cache" / "ctxmap" / ".gitignore").read_text(encoding="utf-8") == "*\n"
+    assert ".cache" not in _status(repo)
 
 
 def test_a_name_only_its_own_file_calls_does_not_lead_the_hubs(tmp_path):
@@ -165,3 +165,12 @@ def test_a_name_only_its_own_file_calls_does_not_lead_the_hubs(tmp_path):
     text = render.fit(query.map_payload(root, conn, check, check), 1200)["text"]
     assert "← 2 other files" in text and "← its own file only" in text
     conn.close()
+
+
+def test_an_old_ctxmap_folder_moves_under_cache(tmp_path):
+    old = tmp_path / ".ctxmap"
+    old.mkdir()
+    (old / "usage.jsonl").write_text('{"cmd":"map"}\n', encoding="utf-8")
+    assert store.db_path(tmp_path) == tmp_path.resolve() / ".cache" / "ctxmap" / "index.db"
+    assert not old.exists()
+    assert (tmp_path / ".cache" / "ctxmap" / "usage.jsonl").read_text(encoding="utf-8") == '{"cmd":"map"}\n'

@@ -166,7 +166,7 @@ def _usage_rows(root_path: Path) -> list[str]:
     s = usage.summary(usage.read(root_path))
     off = " · CTXMAP_NO_LOG set, logging off" if not usage.enabled() else ""
     if not s["runs"]:
-        return [f"usage       0 calls (nothing logged yet - map/focus/find append to .ctxmap/usage.jsonl{off})"]
+        return [f"usage       0 calls (nothing logged yet - map/focus/find append to .cache/ctxmap/usage.jsonl{off})"]
     split = " · ".join(f"{k} {v}" for k, v in sorted(s["sources"].items()))
     out = [
         f"usage       {s['runs']:,} call{'s' if s['runs'] != 1 else ''}"
@@ -194,7 +194,7 @@ def _session_rows(report: dict, current: str, detail: bool) -> list[str]:
     if not report["count"]:
         if current:
             return [f"sessions    {current[:12]} · 0 calls in this session"]
-        return ["sessions    none recorded (the SessionStart hook writes .ctxmap/session)"]
+        return ["sessions    none recorded (the SessionStart hook writes .cache/ctxmap/session)"]
     if not detail and not current:
         latest = report["list"][0]
         agent = latest["agent"] or "cli"
@@ -226,7 +226,7 @@ def cmd_usage(args) -> int:
     rows = usage.read(root_path)
     current = usage.read_session(root_path).get("id", "")
     if args.current and not current:
-        print("ctxmap usage: no session recorded in .ctxmap/session", file=sys.stderr)
+        print("ctxmap usage: no session recorded in .cache/ctxmap/session", file=sys.stderr)
     report = usage.sessions(rows, current if args.current else "")
     if args.json:
         print(json.dumps({"usage": usage.summary(rows), "sessions": report}, ensure_ascii=False, indent=2))
@@ -352,7 +352,7 @@ def build_parser() -> argparse.ArgumentParser:
     us.add_argument("--root", default=".", help="repository root (default: .)")
     us.add_argument("--json", action="store_true", help="machine-readable output")
     us.add_argument("--sessions", action="store_true", help="one line per session, not just the latest")
-    us.add_argument("--current", action="store_true", help="only the session in .ctxmap/session")
+    us.add_argument("--current", action="store_true", help="only the session in .cache/ctxmap/session")
     us.set_defaults(func=cmd_usage)
 
     h = sub.add_parser("handoff", help="session handoff note (docs/HANDOFF.md): read, --set, --brief, --check")

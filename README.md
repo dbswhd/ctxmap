@@ -26,13 +26,13 @@ An agent asked "where is `focus_payload` built, and what calls it?" does roughly
 
 ## What it does
 
-- **Incremental index.** `.ctxmap/index.db` holds files, symbols and edges (calls, imports, inherits, tests). A query compares `mtime_ns` and `size` against the index and reparses only what changed — a 27 ms check on the repository below. Newly created files count as soon as they are saved, `git add` not required, while `.gitignore` is still honoured.
+- **Incremental index.** `.cache/ctxmap/index.db` holds files, symbols and edges (calls, imports, inherits, tests). A query compares `mtime_ns` and `size` against the index and reparses only what changed — a 27 ms check on the repository below. Newly created files count as soon as they are saved, `git add` not required, while `.gitignore` is still honoured.
 - **`map`** — entry points, hub symbols, module sizes and recent commits in 1,200 tokens. Files you are editing come first, with their added/removed line counts.
 - **`focus`** — one symbol or one file: source, callers and callees at depth 1 with real snippets, mapped tests, git history, all inside 1,800 tokens.
 - **`find`** — a text search (ripgrep, `git grep`, or a plain Python scan) regrouped by symbol, so the hits arrive with their owners, callers, tests and two hops of downstream instead of as raw lines.
 - **`serve`** — the same three operations as MCP tools (`ctxmap_map`, `ctxmap_focus`, `ctxmap_find`) over stdio, no SDK dependency, plus `handoff_read` / `handoff_write` so a session that ends inside an MCP client still reads the last note and leaves its own.
 - **`ui`** — the pack the agent gets, in the browser: pick a symbol on the call graph and see its focus pack, token by token.
-- **`stats` / `usage`** — index counters plus how many tokens and milliseconds `map`/`focus`/`find` have actually spent, logged to `.ctxmap/usage.jsonl`; `usage --sessions` groups those calls by the agent conversation the SessionStart hook recorded (`--current`, `--json`).
+- **`stats` / `usage`** — index counters plus how many tokens and milliseconds `map`/`focus`/`find` have actually spent, logged to `.cache/ctxmap/usage.jsonl`; `usage --sessions` groups those calls by the agent conversation the SessionStart hook recorded (`--current`, `--json`).
 - **`handoff`** — a session that is about to be cut short writes `docs/HANDOFF.md` (goal, done, next step, files, decisions, open questions, prohibitions). The next session reads it back with what changed since: staged, uncommitted, untracked and gone files, plus the one line that matters — is the "next step" the note names already in the tree?
 - **`hook`** — a `SessionStart` hook for Claude Code and Antigravity that prints the two-line brief in a repository that has a note. It only reads and creates no file; the agent writes the note itself with `handoff_write` before it stops. `hook install` writes the entry into each tool's global config.
 
@@ -129,10 +129,10 @@ note docs/HANDOFF.md · baseline 482e5b6 (+0 commits) · written 36s ago
 - **stale** counts everything the baseline commit no longer describes: commits after it, staged and unstaged edits, and untracked files. `git diff <commit>` alone cannot see an untracked file, so `git status --porcelain` is merged in.
 - **gone** / **new** compare the note's own `건드린 파일` list against the tree. A gone path gets one "did you mean" candidate from the same directory (`difflib`, 0.6).
 - The **check** line is the point of the feature: if the next step names a file or symbol that already exists in the changed set, the previous session may have finished it without saying so.
-- The note file itself and `.ctxmap/` are excluded from all three lists — otherwise the note would report itself as work in progress forever.
+- The note file itself and `.cache/ctxmap/` are excluded from all three lists — otherwise the note would report itself as work in progress forever.
 - `--check` prints one line and exits 1 when the note is stale (pre-commit, CI); outside a repository it exits 0. `--json` gives the same as data. Output is capped at 12 lines unless `--full`.
 
-The baseline commit lives in `.ctxmap/index.db`'s `meta` table *and* in the note's first comment. The index is a rebuildable cache, so the note is the durable copy: delete `.ctxmap/` and the next run reads the commit back out of the file.
+The baseline commit lives in `.cache/ctxmap/index.db`'s `meta` table *and* in the note's first comment. The index is a rebuildable cache, so the note is the durable copy: delete `.cache/ctxmap/` and the next run reads the commit back out of the file.
 
 ### Writing: the agent does it
 
@@ -160,7 +160,7 @@ ctxmap hook session-start                        # Claude Code (stdin JSON)
 ctxmap hook session-start --agent antigravity    # Antigravity: {"injectSteps": [...]}
 ```
 
-The hook runs in every folder an agent opens, home directory included, so it only reads: it prints the brief only where `docs/HANDOFF.md` exists, updates `.ctxmap/session` (`{id, agent, started}`, which `usage --sessions` groups by) only where `.ctxmap/` already exists, and creates no file anywhere else. The payload's `cwd` is pulled up to the repository root. It always exits 0.
+The hook runs in every folder an agent opens, home directory included, so it only reads: it prints the brief only where `docs/HANDOFF.md` exists, updates `.cache/ctxmap/session` (`{id, agent, started}`, which `usage --sessions` groups by) only where `.cache/ctxmap/` already exists, and creates no file anywhere else. The payload's `cwd` is pulled up to the repository root. It always exits 0.
 
 `ctxmap hook stop` is a no-op kept so the Stop / PreCompact / Codex `notify` entries an older version installed do not fail every turn; running `hook install` again removes them.
 
@@ -181,7 +181,7 @@ flowchart LR
     LS["git ls-files<br/>tracked + untracked<br/>.gitignore honoured"] --> TS["tree-sitter<br/>Python · JS · TS"]
     LS -->|"mtime_ns + size"| INC["incremental check"]
     INC --> TS
-    TS --> DB[(".ctxmap/index.db<br/>files · symbols · edges")]
+    TS --> DB[(".cache/ctxmap/index.db<br/>files · symbols · edges")]
     DB --> MAP["map<br/>1,200 tok"]
     DB --> FO["focus<br/>1,800 tok"]
     DB --> FI["find<br/>1,800 tok"]
@@ -323,13 +323,13 @@ ctxmap ui --root . --host 0.0.0.0       # reachable from another machine on the 
 
 The right-hand side is what the agent gets. With nothing selected it shows the `ctxmap map` pack (1,200-token budget); a click on a node shows that symbol's `ctxmap focus` pack (1,800 tokens; a module node gives the file's pack). It shows how many tokens went in, each section's tokens and whether it fit or was dropped past the budget, and a kept section opens to its text. When a name has several definitions and calling it by name would pick a different one, the panel says so.
 
-The viewer only reads. `.ctxmap/index.db` is opened with `mode=ro` — a missing index is not created and a missing `.ctxmap/` directory is not made — and the viewer's `git` calls run with `GIT_OPTIONAL_LOCKS=0` so they cannot touch the git index. Packs are built from the current index without re-indexing. A read that fails leaves an empty screen instead of a repair.
+The viewer only reads. `.cache/ctxmap/index.db` is opened with `mode=ro` — a missing index is not created and a missing `.cache/ctxmap/` directory is not made — and the viewer's `git` calls run with `GIT_OPTIONAL_LOCKS=0` so they cannot touch the git index. Packs are built from the current index without re-indexing. A read that fails leaves an empty screen instead of a repair.
 
 The graph takes hub symbols and files you are editing as seeds, then grows to 180 nodes. A node's colour is its file: the eight files with the most symbols get their own hue, other files are grey and tests pale grey, with a key in the bottom-left; an edge takes the colour of the calling file. A click keeps the selected symbol's callers, callees and tests and fades the rest; arrowheads on its edges say which way the call goes. Typing in the search box dims everything that does not match, `Enter` / `Shift+Enter` step through the matches by degree, and `Esc` drops the selection and returns the panel to the map pack. Labels are drawn after every node so a node never covers a name, a crowded label loses to a hub, and hovering one shows its `file:line`. Edges are drawn from names, so a name that cannot be found in the same file is only linked inside the same language family: Python's `dict.get()` never connects to a JavaScript `get`. Four HTTP routes exist — `/`, `/api/repos`, `/api/graph?repo=<name>`, `/api/pack?repo=<name>[&target=<symbol>]` — and anything else is a 404. `ctxmap ui` imports `http.server` only when it runs, so the other subcommands never load it.
 
 ## What is not indexed
 
-Source in a language with no parser (Go, Rust, Kotlin, ...) gets one `## Not indexed (no parser)` line in `map` with its file counts, so a Go service does not read as its Python client. Committed third-party code (`*.min.js`, anything under `vendor/` or `third_party/`) is skipped. `.ctxmap/` carries its own one-line `*` `.gitignore`, so it stays out of `git status` without touching the repository's file.
+Source in a language with no parser (Go, Rust, Kotlin, ...) gets one `## Not indexed (no parser)` line in `map` with its file counts, so a Go service does not read as its Python client. Committed third-party code (`*.min.js`, anything under `vendor/` or `third_party/`) is skipped. `.cache/ctxmap/` carries its own one-line `*` `.gitignore`, so it stays out of `git status` without touching the repository's file. It sits under `.cache/` so tools that sweep caches — Orca's worktree delete dialog among them — treat it as rebuildable; an older `.ctxmap/` is moved there the first time ctxmap opens the repository.
 
 Calls into the standard library make no edge: a call on a name a standard-library import bound (`Path(p).resolve()`, `datetime.now()`), and a Path / file / logging method name (`resolve`, `read`, `close`, `send`, ...) called on anything but `self`/`this`. The price is that `store.read()` on a repo class with a `read` method is dropped too.
 
@@ -364,7 +364,7 @@ ctxmap/
   ctxmap/find.py          ripgrep / git grep / python search, grouping and ranking
   ctxmap/render.py        token counting and budget trimming
   ctxmap/gitx.py          git log and status, lock-free
-  ctxmap/usage.py         .ctxmap/usage.jsonl, append-only, plus .ctxmap/session
+  ctxmap/usage.py         .cache/ctxmap/usage.jsonl, append-only, plus .cache/ctxmap/session
   ctxmap/handoff.py       docs/HANDOFF.md: write, read, drift, --brief
   ctxmap/hooks.py         hook session-start, install/uninstall of the global config entries
   ctxmap/mcp_server.py    MCP over stdio

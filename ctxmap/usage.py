@@ -1,4 +1,4 @@
-"""Usage log: `.ctxmap/usage.jsonl`, one JSON object per line.
+"""Usage log: `.cache/ctxmap/usage.jsonl`, one JSON object per line.
 
 The SQLite index next to it is a rebuildable cache - a corrupt file is deleted
 and rebuilt without ceremony - so usage counts live in their own append-only
@@ -7,7 +7,7 @@ file and survive a reindex.  A record costs one short line and one `open("a")`:
     {"ts": "2026-12-11T20:31:02+09:00", "cmd": "find", "target": "section=",
      "tokens": 1703, "ms": 245, "source": "cli"}
 
-`.ctxmap/session` (written by `ctxmap hook`) names the agent conversation a run
+`.cache/ctxmap/session` (written by `ctxmap hook`) names the agent conversation a run
 belongs to; when it exists, every record also carries `session` and `agent`, which
 is what lets `ctxmap usage --sessions` total a conversation instead of a process.
 A missing or unreadable session file drops both fields, so old logs still read.
@@ -23,6 +23,8 @@ import os
 from datetime import datetime
 from pathlib import Path
 
+from . import store
+
 LOG_NAME = "usage.jsonl"
 SESSION_NAME = "session"
 CMDS = ("map", "focus", "find")
@@ -35,18 +37,18 @@ def enabled() -> bool:
 
 
 def log_path(root: str | os.PathLike) -> Path:
-    return Path(root).resolve() / ".ctxmap" / LOG_NAME
+    return store.index_dir(root) / LOG_NAME
 
 
 # --------------------------------------------------------------------------- #
 # session: which agent conversation a run belongs to
 # --------------------------------------------------------------------------- #
-# A hook writes `.ctxmap/session`, every later record reads it.  It is the only way
+# A hook writes `.cache/ctxmap/session`, every later record reads it.  It is the only way
 # `usage.jsonl` can tell one conversation from the next: the CLI itself has no idea
 # which agent called it.  Only `SessionStart` writes it, and only in a repository that
-# already has `.ctxmap/`; Codex has no such hook, so its calls stay unattributed.
+# already has `.cache/ctxmap/`; Codex has no such hook, so its calls stay unattributed.
 def session_path(root: str | os.PathLike) -> Path:
-    return Path(root).resolve() / ".ctxmap" / SESSION_NAME
+    return store.index_dir(root) / SESSION_NAME
 
 
 def _stamp() -> str:
@@ -196,7 +198,7 @@ def summary(rows: list[dict]) -> dict:
 def sessions(rows: list[dict], only: str = "") -> dict:
     """Calls grouped by the `session` the hook recorded, newest session first.
 
-    Records written before hooks existed (or with no `.ctxmap/session`) have no id and
+    Records written before hooks existed (or with no `.cache/ctxmap/session`) have no id and
     land in one `(none)` group, so an old log still totals correctly.
     """
     groups: dict[str, dict] = {}

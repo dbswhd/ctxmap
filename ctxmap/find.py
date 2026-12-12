@@ -3,7 +3,7 @@
 A search is one cheap pass (`rg --json` when ripgrep is on PATH, `git grep -n`
 next, a plain regex walk over the tracked files last).  The index only answers
 "which symbol owns this line", so no string table is stored: the hit set is
-always fresh, and the structure around it comes from `.ctxmap/index.db`.
+always fresh, and the structure around it comes from `.cache/ctxmap/index.db`.
 
 Each matching symbol becomes a pack: the code around the hits, its callers, the
 tests that reach it (1-hop, then 2-hop through those callers), and - for the top
@@ -36,6 +36,7 @@ DEFAULT_GLOBS = (
     "!**/dist/**",
     "!**/build/**",
     "!**/.ctxmap/**",
+    "!**/.cache/ctxmap/**",
     "!**/*.min.js",
     "!**/*.map",
     "!**/*.lock",

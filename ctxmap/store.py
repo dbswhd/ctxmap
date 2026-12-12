@@ -1,4 +1,4 @@
-"""Incremental SQLite index: `.ctxmap/index.db`.
+"""Incremental SQLite index: `.cache/ctxmap/index.db`.
 
 Tables (as specified):
   files(path, mtime_ns, size, lang)
@@ -71,13 +71,31 @@ CREATE INDEX IF NOT EXISTS idx_alias_calls_src ON alias_calls(src_id, kind);
 
 SKIP_DIRS = {
     ".git", ".hg", ".svn", ".venv", "venv", "env", "node_modules", "__pycache__",
-    ".ctxmap", ".mypy_cache", ".pytest_cache", ".ruff_cache", "dist", "build",
+    ".ctxmap", ".cache", ".mypy_cache", ".pytest_cache", ".ruff_cache", "dist", "build",
     ".next", "site-packages", "target",
 }
 
 
+INDEX_DIR = ".cache/ctxmap"  # under `.cache` so tools that sweep caches (Orca's worktree delete) skip it
+OLD_INDEX_DIR = ".ctxmap"
+SKIP_PREFIXES = (INDEX_DIR + "/", OLD_INDEX_DIR + "/")
+
+
+def index_dir(root: str | os.PathLike) -> Path:
+    """`<root>/.cache/ctxmap`, moving an older `<root>/.ctxmap` there the first time."""
+    base = Path(root).resolve()
+    new, old = base / INDEX_DIR, base / OLD_INDEX_DIR
+    if old.is_dir() and not new.exists():
+        try:
+            new.parent.mkdir(parents=True, exist_ok=True)
+            old.rename(new)
+        except OSError:
+            pass
+    return new
+
+
 def db_path(root: str | os.PathLike) -> Path:
-    return Path(root).resolve() / ".ctxmap" / "index.db"
+    return index_dir(root) / "index.db"
 
 
 def has_alias_index(conn: sqlite3.Connection) -> bool:
@@ -174,7 +192,7 @@ def tracked_files(root: str | os.PathLike) -> list[str]:
         ).stdout
         files = [
             f.decode("utf-8", "replace") for f in out.split(b"\0")
-            if f and not f.decode("utf-8", "replace").startswith(".ctxmap/")
+            if f and not f.decode("utf-8", "replace").startswith(SKIP_PREFIXES)
         ]
         return list(dict.fromkeys(files))
     except FileNotFoundError:  # Git is optional for non-worktree indexing.
