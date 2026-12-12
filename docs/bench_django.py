@@ -7,6 +7,7 @@ import math
 import os
 import random
 import re
+import sqlite3
 import statistics
 import subprocess
 import sys
@@ -60,7 +61,7 @@ def server(source, root, *flags, env=()):
             proc.wait(timeout=30)
 
 
-# --git-status: (name, untracked cache, relations). One mutation per step, applied to both copies.
+# --edits: (name, untracked cache, relations). One mutation per step, applied to both copies.
 SCENARIOS = [
     ("clean", "off", True), ("clean", "enabled", True), ("clean", "primed", True), ("clean", "primed", False),
     *[(name, cache, True) for name in ("save", "new_file", "new_dir", "staged", "mixed", "commit")
@@ -111,12 +112,30 @@ def prepare(root, cache):
             git(root, "status")
 
 
+def index_rows(root):
+    """The whole index with symbol ids replaced by what they identify."""
+    where = "s.file, s.qualname, s.start_line"
+    conn = sqlite3.connect(root / ".cache/ctxmap/index.db")
+    try:
+        return [sorted(conn.execute(sql), key=repr) for sql in (
+            "SELECT path, lang FROM files",
+            "SELECT file, name, qualname, kind, start_line, end_line, sig FROM symbols",
+            f"SELECT {where}, e.dst_name, e.kind, e.line, e.member, e.owner"
+            " FROM edges e LEFT JOIN symbols s ON s.id=e.src_id",
+            f"SELECT {where}, a.dst_name, a.dst_module, a.line, a.kind"
+            " FROM alias_calls a LEFT JOIN symbols s ON s.id=a.src_id",
+            "SELECT key, value FROM meta WHERE key LIKE 'count.%' OR key LIKE 'entry:%'",
+        )]
+    finally:
+        conn.close()
+
+
 def summary(times):
     return {"median_ms": round(statistics.median(times), 2),
             "p95_ms": round(sorted(times)[math.ceil(.95 * len(times)) - 1], 2)}
 
 
-def git_status(django, baseline, rounds, only):
+def edits(django, baseline, rounds, only, flags):
     rng = random.Random(42)
     with tempfile.TemporaryDirectory() as temp:
         temp = Path(temp).resolve()
@@ -124,10 +143,10 @@ def git_status(django, baseline, rounds, only):
         for root in roots.values():
             subprocess.run(["git", "clone", "-q", django.as_uri(), str(root)], check=True)
         traces = {key: temp / f"{key}.trace" for key in roots}
-        report = {"revision": DJANGO, "rounds": rounds, "tokenizer": render.tokenizer_name(),
+        report = {"revision": DJANGO, "serve_flags": flags, "rounds": rounds, "tokenizer": render.tokenizer_name(),
                   "git": git(django, "version").strip(), "scenarios": []}
-        with server(baseline, roots["old"], env={"GIT_TRACE2": str(traces["old"])}) as old, \
-                server(HERE, roots["new"], "--git-status", env={"GIT_TRACE2": str(traces["new"])}) as new:
+        with server(baseline, roots["old"], *flags, env={"GIT_TRACE2": str(traces["old"])}) as old, \
+                server(HERE, roots["new"], *flags, env={"GIT_TRACE2": str(traces["new"])}) as new:
             servers = {"old": old, "new": new}
             for scenario, cache, relations in SCENARIOS:
                 if only and scenario not in only:
@@ -152,7 +171,8 @@ def git_status(django, baseline, rounds, only):
                         times[key].append((time.perf_counter() - start) * 1000)
                         with traces[key].open() as log:
                             log.seek(offset)
-                            full[key] += any(" start " in line and " ls-files " in line for line in log)
+                            full[key] += any(" start " in line and " ls-files " in line and " --cached " in line
+                                             for line in log)
                         tokens[key].append(render.count_tokens(text))
                         start = time.perf_counter()
                         servers[key](name, relations)
@@ -168,12 +188,14 @@ def git_status(django, baseline, rounds, only):
                         listing(root)
                         matched = listing(root) == store.tracked_files(root)
                         listed += matched and key == "new"
+                # The baseline relinks everything on every change, so equal rows = a correct increment.
+                same_index = index_rows(roots["old"]) == index_rows(roots["new"])
                 samples = rounds * len(names)
                 report["scenarios"].append({
                     "scenario": scenario, "untracked_cache": cache, "relations": relations, "n": samples,
                     **{key: {**summary(times[key]), "repeat": summary(repeats[key]),
                              "mean_tokens": round(statistics.mean(tokens[key]), 1)} for key in roots},
-                    "fallback": f"{full['new']}/{samples}",
+                    "fallback": {key: f"{full[key]}/{samples}" for key in roots}, "same_index": same_index,
                     "same_response": f"{same}/{samples}", "same_listing": f"{listed}/{samples}",
                     "exact_callers": f"{exact}/{2 * samples}",
                 })
@@ -188,9 +210,11 @@ def main():
     parser.add_argument("--rounds", type=int, default=10)
     parser.add_argument("--listing", action="store_true",
                         help="compare map and relations on two versions supporting --relations")
-    parser.add_argument("--git-status", action="store_true",
-                        help="compare the baseline with `serve --git-status` on private clones, while editing them")
-    parser.add_argument("--only", action="append", help="with --git-status: run just this scenario (repeatable)")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--git-status", action="store_true",
+                      help="edit private clones while comparing both versions under `serve --git-status`")
+    mode.add_argument("--edits", action="store_true", help="the same comparison with a plain `serve` on both")
+    parser.add_argument("--only", action="append", help="with --edits/--git-status: run just this scenario (repeatable)")
     args = parser.parse_args()
     root = args.django.resolve()
     rev = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
@@ -198,8 +222,9 @@ def main():
         parser.error("Use Django 5.2.1 and at least one round")
     if not (args.baseline / "ctxmap/__main__.py").is_file():
         parser.error("Baseline package missing")
-    if args.git_status:
-        return git_status(root, args.baseline.resolve(), args.rounds, args.only)
+    if args.git_status or args.edits:
+        flags = ["--git-status"] if args.git_status else []
+        return edits(root, args.baseline.resolve(), args.rounds, args.only, flags)
     rng = random.Random(42)
     with server(args.baseline.resolve(), root) as old, server(HERE, root) as new:
         # rg returns lines only. Timing and cost omit interpretation and follow-up reads.
