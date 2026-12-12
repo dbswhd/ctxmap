@@ -381,6 +381,24 @@ def modules(conn: sqlite3.Connection, limit: int = 7) -> list[dict]:
     return sorted(groups.values(), key=lambda g: (-g["symbols"], -g["files"]))[:limit]
 
 
+# Source files ctxmap has no parser for: worth one line, or a Swift app looks like its Python server.
+_OTHER_SOURCE = {
+    ".swift", ".go", ".rs", ".java", ".kt", ".kts", ".scala", ".c", ".h", ".cc", ".cpp", ".hpp",
+    ".m", ".mm", ".cs", ".rb", ".php", ".dart", ".lua", ".ex", ".exs", ".vue", ".svelte",
+}
+
+
+def unindexed(root: Path) -> list[tuple[str, int]]:
+    """(extension, file count) for tracked source files no parser reads, most first."""
+    counts: dict[str, int] = {}
+    for path in store.tracked_files(root):
+        ext = Path(path).suffix.lower()
+        if ext in _OTHER_SOURCE and not store.vendored(path):
+            counts[ext.lstrip(".")] = counts.get(ext.lstrip("."), 0) + 1
+    return sorted(counts.items(), key=lambda kv: -kv[1])
+
+
+@request_cache()  # `hubs` asks `_imports` once per candidate: without the cache, 500 table scans
 def map_payload(root: str | Path, conn: sqlite3.Connection, counts: dict, check: dict) -> dict:
     root = Path(root).resolve()
     name = root.name
@@ -424,6 +442,11 @@ def map_payload(root: str | Path, conn: sqlite3.Connection, counts: dict, check:
             for m in md
         ]
         sections.append(("modules", "## Modules\n" + "\n".join(out)))
+
+    skipped = unindexed(root)
+    if skipped:
+        listed = " · ".join(f"{ext} {n}" for ext, n in skipped[:4])
+        sections.append(("not indexed", f"## Not indexed (no parser)\n  {listed}  - read these with rg / Read"))
 
     rc = gitx.recent_files(root, 5)
     if rc:
@@ -1026,7 +1049,7 @@ def _neighbour_sections(conn, root, callers, callees, max_callers, max_callees, 
                 tag += " [import alias]"
             blocks.append(f"### {c['qualname']}  {c['file']}:{c['call_line']} (call site){tag}\n```\n{snip}\n```")
         total = len(unique_callers)
-        hint = f" (+{name_only} name-only matches hidden)" if name_only else ""
+        hint = f" · +{name_only} name-only matches hidden" if name_only else ""
         mixed = {bool(c.get("import_alias")) for c in shown_callers} == {False, True}
         heading = f"## Callers ({total}{hint})"
         if mixed:

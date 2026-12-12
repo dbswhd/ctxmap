@@ -402,6 +402,12 @@ ctxmap hook uninstall                          # ctxmap 항목만 제거, 다른
 
 예산이 빠듯해도 이 섹션은 첫 번째라 살아남는다(`map`은 `must_keep=0`이므로 뒤에서부터 잘린다).
 
+### 색인하지 않는 것
+
+파서가 없는 언어(Swift·Go·Rust 등)의 파일은 `## Not indexed (no parser)` 한 줄로 개수만 알린다. 그 줄이 없으면 Swift 앱이 Python 서버 저장소처럼 보인다. 저장소에 커밋된 서드파티 코드(`*.min.js`, `vendor/`·`third_party/` 아래)는 색인하지 않는다. `.ctxmap/`에는 `*` 한 줄짜리 `.gitignore`를 두어 저장소 설정을 건드리지 않고 `git status`에서 빠진다.
+
+표준 라이브러리로 가는 호출은 엣지가 되지 않는다. `Path(p).resolve()`·`datetime.now()`처럼 표준 라이브러리 import가 묶은 이름 위의 호출, 그리고 `resolve`·`read`·`close`·`send` 같은 Path·파일·로깅 메서드 이름을 `self`/`this`가 아닌 수신자에서 부른 호출이다. 저장소 클래스의 같은 이름 메서드를 `store.read()`로 부른 호출도 함께 빠지는 대가가 있다.
+
 ### `tests` 엣지와 1-hop/2-hop 연결
 
 테스트 파일(`test_*.py`, `*_test.py`, `tests/**`, `*.test.js`, `*.spec.ts` 등)에 정의된 심볼이 대상 심볼을 호출/임포트하면 `tests` 엣지로 연결한다. `focus`/`find`는 이를 `## Tests` 섹션에 실제 테스트 본문으로 보여 주며, **대상 심볼을 직접 부르는 테스트(1-hop)를 먼저** 놓고, 그 심볼을 부르는 함수를 부르는 테스트(2-hop, 한 단계 더 3-hop)를 뒤에 붙인다.
@@ -486,7 +492,7 @@ source(대상 본문)  >  callers/callees(깊이 1, 실제 스니펫)  >  tests 
 ## 개발
 
 ```bash
-.venv/bin/python -m pytest tests -q          # 195개
+.venv/bin/python -m pytest tests -q          # 198개
 .venv/bin/python bench.py .                  # 위 실측 수치
 python samples/make_samples.py               # samples/ 재생성
 python docs/make_preview.py --root .         # 미리보기 이미지 2장 재생성
@@ -511,7 +517,7 @@ ctxmap/
   ctxmap/mcp_server.py    stdio JSON-RPC MCP 서버 (map/focus/find) + `instructions`
   ctxmap/ui.py            `ctxmap ui`: 읽기 전용 HTTP 뷰어(색인 펼치기·노드 고르기)
   ctxmap/ui_static/       뷰어 정적 자산 ctxmap.js·ctxmap.css (패키지에 포함)
-  tests/                  pytest 195개 (증분·tests 엣지·예산·추출·MCP·find·백엔드·미추적·작업트리·downstream 본문·유틸 필터·사용 기록·handoff·hook·UI)
+  tests/                  pytest 198개 (증분·tests 엣지·예산·추출·MCP·find·백엔드·미추적·작업트리·downstream 본문·유틸 필터·사용 기록·handoff·hook·UI)
   bench.py                실측 스크립트
   samples/                데모 프로젝트에서 뽑은 실제 출력 3개 + 재생성 스크립트
   docs/                   미리보기 이미지 2장 + 재생성 스크립트

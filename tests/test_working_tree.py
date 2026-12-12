@@ -124,3 +124,25 @@ def test_hub_definitions_in_working_files_rank_first(tmp_path):
     assert "## Hubs" in text
     assert "editing" in text  # the hub in the edited file is tagged
     conn.close()
+
+
+def test_map_names_source_it_cannot_parse_and_skips_vendored_code(indexed):
+    """A Swift app with a Python server must not look like a Python repo, and a committed
+    minified bundle must not put its names in the hubs."""
+    repo, conn, _ = indexed
+    write(repo, "ios/App.swift", "struct App {}\n")
+    write(repo, "ios/View.swift", "struct V {}\n")
+    write(repo, "static/vendor/katex.js", "function setAttribute(){}\n")
+    write(repo, "static/chart.min.js", "function h(){}\n")
+    check = store.update(repo, conn)
+    indexed_files = {r[0] for r in conn.execute("SELECT path FROM files")}
+    assert "static/vendor/katex.js" not in indexed_files and "static/chart.min.js" not in indexed_files
+    payload = query.map_payload(repo, conn, check, check)
+    text = dict(payload["sections"])["not indexed"]
+    assert "swift 2" in text
+
+
+def test_the_index_folder_ignores_itself(indexed):
+    repo, _, _ = indexed
+    assert (repo / ".ctxmap" / ".gitignore").read_text(encoding="utf-8") == "*\n"
+    assert ".ctxmap" not in _status(repo)

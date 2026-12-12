@@ -76,14 +76,38 @@ class Cache:
 '''
     _, edges = langs.extract(src, "python", "pkg/cache.py")
     calls = sorted((e.dst_name, e.line, e.member) for e in edges if e.kind == "calls")
-    # module calls are plain calls; self./super(). calls are method calls
-    assert calls == [("get", 13, True), ("get", 14, True), ("join", 11, False), ("loads", 12, False), ("super", 13, False)]
+    # self./super(). calls are method calls; a call into a standard-library module is no edge at all
+    assert calls == [("get", 13, True), ("get", 14, True), ("super", 13, False)]
 
     js = b'''import * as api from "./api";
 class Store { load() { this.get(); m.get(1); [1].map(f); api.get(); } }
 '''
     _, edges = langs.extract(js, "javascript", "static/store.js")
     assert sorted(e.dst_name for e in edges if e.kind == "calls") == ["get", "get"]  # this.get, api.get
+
+
+def test_standard_library_calls_never_reach_a_repo_method():
+    """`Path(__file__).resolve()` was wired to `AppConfig.resolve`; `datetime.now()` to a repo `now`."""
+    src = b'''from pathlib import Path
+import os, app.store as st
+from datetime import datetime
+from app.config import load
+
+def f(store, p):
+    Path(__file__).resolve()
+    Path(p).parent.mkdir()
+    p.resolve()
+    datetime.now()
+    os.getcwd()
+    store.read()
+    store.list_courses()
+    st.save()
+    load()
+'''
+    _, edges = langs.extract(src, "python", "pkg/f.py")
+    calls = sorted((e.dst_name, e.member) for e in edges if e.kind == "calls")
+    # store.read() is the accepted loss: `read` is a file method name; self.read() would stay
+    assert calls == [("list_courses", True), ("load", False), ("save", False)]
 
 
 def test_pick_definition_splits_same_named_methods_by_owner():
