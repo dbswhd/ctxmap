@@ -36,11 +36,11 @@ def server(source, root):
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
     ) as proc:
         def request(name, relations=False):
-            args = {"target": name}
+            args = {"target": name} if name else {}
             if relations:
                 args["relations"] = True
             msg = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                   "params": {"name": "ctxmap_focus", "arguments": args}}
+                   "params": {"name": "ctxmap_focus" if name else "ctxmap_map", "arguments": args}}
             proc.stdin.write(json.dumps(msg) + "\n")
             proc.stdin.flush()
             result = json.loads(proc.stdout.readline())["result"]
@@ -64,6 +64,8 @@ def main():
     parser.add_argument("django", type=Path)
     parser.add_argument("baseline", type=Path, help="directory containing the old ctxmap package")
     parser.add_argument("--rounds", type=int, default=10)
+    parser.add_argument("--listing", action="store_true",
+                        help="compare map and relations on two versions supporting --relations")
     args = parser.parse_args()
     root = args.django.resolve()
     rev = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
@@ -82,19 +84,32 @@ def main():
 
         search("smart_split")
         methods = {"old": old, "full": new, "relations": lambda name: new(name, True), "rg": search}
+        if args.listing:
+            methods = {"old_map": old, "map": new, "old_relations": lambda name: old(name, True),
+                       "relations": lambda name: new(name, True)}
         report = {"revision": rev, "rounds": args.rounds, "tokenizer": render.tokenizer_name()}
         elapsed = {key: [] for key in methods}
         tokens = {key: [] for key in methods}
         exact = dict.fromkeys(methods, 0)
+        reference_map = None
         for _ in range(args.rounds):
-            jobs = [(k, name) for name in SITES for k in methods]
+            jobs = [(k, name) for k in methods for name in ([None] if k.endswith("map") else SITES)]
             rng.shuffle(jobs)
             for key, name in jobs:
                 start = time.perf_counter()
                 text = methods[key](name)
                 elapsed[key].append((time.perf_counter() - start) * 1000)
                 tokens[key].append(render.count_tokens(text))
-                if key == "rg":
+                if name is None:
+                    body = text.partition("\n[index]")[0]
+                    if not body.startswith("# ctxmap map") or "## Modules" not in body:
+                        raise RuntimeError("Incomplete map response")
+                    if reference_map is None:
+                        reference_map = body
+                    elif body != reference_map:
+                        raise RuntimeError("Map output changed between requests")
+                    exact[key] += 1
+                elif key == "rg":
                     # Raw text contains definitions and doctests. Count coverage only.
                     locations = set(re.findall(r"^(django/[^:]+:\d+):", text, re.M))
                     exact[key] += SITES[name] <= locations

@@ -96,7 +96,7 @@ ctxmap usage --sessions --root ~/src/my-project             # 세션별 토큰
 
 호출 위치만 필요하면 `ctxmap focus focus_payload --relations`를 쓴다. 이 모드는 소스 본문과 Git 이력을 읽지 않는다. 필요한 위치를 이미 얻었다면 다른 섹션이 생략되어도 다시 조회할 필요가 없다. 일반 `focus`는 기본 1,800토큰을 유지하고 이력이 들어갈 여유가 없을 때 Git 로그 조회를 건너뛴다.
 
-MCP 서버는 마지막 작업 폴더의 파일 목록이 같으면 경로와 색인 대상 분류만 재사용한다. 매 요청마다 Git 파일 목록과 파일 상태를 다시 확인하므로 새 파일과 무시 규칙 변경을 반영한다. [Django 실측 및 재현 방법](docs/benchmark.md#django-521)
+매 요청마다 Git 파일 목록과 파일 상태를 확인해 새 파일과 무시 규칙 변경을 반영한다. `map`과 Python 검색은 색인 갱신에서 얻은 목록을 같은 요청 안에서 공유한다. Git 출력이 직전과 완전히 같으면 경로 변환 결과를 재사용하고, MCP는 같은 작업 폴더와 목록의 색인 대상 분류도 재사용한다. [Django 실측 및 재현 방법](docs/benchmark.md#git-listing-comparison)
 
 환경변수 `CTXMAP_TOKENIZER=chars`를 주면 tiktoken(약 0.3초 임포트)을 건너뛰고 휴리스틱 계수(단어+구두점 ×1.05)를 쓴다. 코드 기준 평균 오차 약 7%다.
 `CTXMAP_NO_LOG=1`이면 사용 기록(`.cache/ctxmap/usage.jsonl`)을 남기지 않는다(벤치마크용).

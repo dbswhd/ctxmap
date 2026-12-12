@@ -101,3 +101,42 @@ mkdir "$work/baseline"
 git archive 5ff9bae | tar -x -C "$work/baseline"
 .venv/bin/python docs/bench_django.py "$work/django" "$work/baseline" --rounds 10
 ```
+
+## Git listing comparison
+
+Use the same Django checkout as above. The baseline here is `5ef00c1`,
+which already supports relations. Start in a fresh shell at the ctxmap root:
+
+```sh
+work=$(mktemp -d)
+git clone --depth 1 --branch 5.2.1 https://github.com/django/django.git "$work/django"
+mkdir "$work/baseline"
+git archive 5ef00c1 | tar -x -C "$work/baseline"
+.venv/bin/python docs/bench_django.py "$work/django" "$work/baseline" --listing --rounds 20
+```
+
+Each randomized round makes one map request and four relations requests
+per version over MCP stdio. Both servers use the same unchanged checkout
+and prebuilt index. Map bodies must agree after excluding the timing footer.
+Relations use the same seven direct production call sites as above.
+The regular-expression search and full focus runs are separate from this
+comparison. The measurements include Git and filesystem work on every
+request. They exclude process startup and warmup.
+
+Local macOS measurements on 2026-12-12 used Django 5.2.1. Two runs at
+different times are shown separately because wall-clock latency varied.
+Compare versions within a run. All times are milliseconds.
+
+| Run | Request | Samples per version | Median before | Median after | P95 before | P95 after |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | map | 20 | 1536.58 | 1267.10 | 3612.86 | 3584.82 |
+| 1 | relations | 80 | 250.03 | 251.98 | 734.18 | 656.74 |
+| 2 | map | 20 | 734.72 | 624.21 | 1013.86 | 1026.66 |
+| 2 | relations | 80 | 114.17 | 114.34 | 214.67 | 204.70 |
+
+All map bodies matched and all caller sets were correct. The map and
+Python search paths now issue one full Git listing per request instead of
+two. Relations already issued one. Its median was essentially unchanged
+and remained above 50 ms. Map P95 did not consistently improve. A separate
+Git trace showed 3,251 directories visited to discover untracked files.
+We kept that check on every request to reflect new files and ignore rules.
