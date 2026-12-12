@@ -32,9 +32,9 @@
 4. **`find`** — 문자열 검색 결과를 **심볼 단위로 묶어** 소스·호출자·테스트·다운스트림까지 1,800토큰 안에.
 5. **`serve`** — 같은 세 가지를 MCP 도구(`ctxmap_map`·`ctxmap_focus`·`ctxmap_find`)로 stdio에 노출하고, MCP 클라이언트 안에서 세션을 끊는 경우를 위해 `handoff_read`·`handoff_write`도 함께 내보낸다. SDK 의존성은 없다.
 6. **`ui`** — 같은 색인을 브라우저에서 그래프로 보는 읽기 전용 뷰어. `mode=ro`로만 읽고 아무것도 쓰지 않는다.
-7. **사용 기록** — `map`/`focus`/`find`가 실행될 때마다 `.ctxmap/usage.jsonl`에 출력 토큰·소요 시간을 남기고, `stats`가 명령별 횟수와 평균을 함께 보여 준다(인덱스를 재구축해도 기록은 남는다). 후크가 남긴 `.ctxmap/session`이 있으면 어느 에이전트 대화의 호출인지도 함께 적히고, `ctxmap usage --sessions`가 세션별로 묶는 데다 Claude Code 자신의 로그에서 요청당 컨텍스트와 150k 초과 비중까지 읽어 붙인다.
+7. **사용 기록** — `map`/`focus`/`find`가 실행될 때마다 `.ctxmap/usage.jsonl`에 출력 토큰·소요 시간을 남기고, `stats`가 명령별 횟수와 평균을 함께 보여 준다(인덱스를 재구축해도 기록은 남는다). 후크가 남긴 `.ctxmap/session`이 있으면 어느 에이전트 대화의 호출인지도 함께 적히고, `ctxmap usage --sessions`가 세션별로 묶는다.
 8. **`handoff`** — 세션을 끊기 전에 `docs/HANDOFF.md`(목표·지금까지·다음 한 수·건드린 파일·정한 것·열린 것·금지)를 남기고, 다음 세션이 그 뒤로 무엇이 움직였는지(커밋·미커밋·새 파일·없어진 파일)와 **"다음 한 수"가 이미 되어 있는지**를 한 번에 본다.
-9. **`hook`** — Claude Code·Codex·Antigravity가 같은 노트를 읽고 쓰는 단일 진입점(`session-start`는 두 줄 브리프, `stop`은 자동 작성, 트랜스크립트의 컨텍스트가 `CTXMAP_CONTEXT_WARN`(기본 150k)을 넘으면 Claude Code의 `systemMessage`로 한 줄 안내 — 정지는 막지 않는다). 세션이 노트 없이 끝나거나 눈먼 채로 시작하지 않는다. `hook install`이 그 항목을 세 도구의 전역 설정에 써 넣는다.
+9. **`hook`** — Claude Code·Antigravity의 `SessionStart`에서 노트가 있는 저장소일 때만 두 줄 브리프를 넣는다. 읽기만 하고 아무 파일도 만들지 않는다. 노트는 에이전트가 멈추기 전에 `handoff_write`로 직접 쓴다. `hook install`이 그 항목을 전역 설정에 써 넣는다.
 
 파서는 tree-sitter로 Python/JS/TS를 읽고, 검색은 ripgrep이 있으면 쓰고 없으면 `git grep`, 그다음 순수 파이썬으로 내려간다.
 `tiktoken`이 있으면 cl100k_base로 토큰을 세고, 없거나 오프라인이면 휴리스틱 계수로 폴백한다.
@@ -300,26 +300,9 @@ usage       8 calls · avg 446 tok · avg 306 ms (cli 8)
   find       2 runs · avg    716 tok · avg   181 ms
 ```
 
-### `--sessions` — 에이전트 로그까지 합치기
+### `--sessions` — 세션별로 묶기
 
-`--sessions`는 ctxmap 호출만으로는 알 수 없는 것을 Claude Code의 세션 로그(`~/.claude/projects/<경로의 /를 -로 바꾼 이름>/*.jsonl`)에서 채운다. `requestId` 기준으로 중복을 지우고(같은 요청이 여러 줄로 기록된다), 서브에이전트(`isSidechain`) 턴은 따로 세며, 요청의 컨텍스트를 `input + cache_creation + cache_read`로 읽는다. 남는 숫자는 세션을 언제 끊어야 하는지를 정하는 쪽이다 — 150k를 넘긴 요청 수와 그들이 모든 컨텍스트 토큰에서 차지하는 비중, 그리고 다섯 구간 분포.
-
-```
-$ ctxmap usage --root ~/src/my-project --sessions
-usage       3 calls · avg 90 tok · avg 535 ms (cli 3)
-sessions    1 · 3 calls · 270 tok
-claude      1 session · 7 requests · avg 182,229 tok/request (median 88,800)
-claude      subagent 1 request · 214k tok - outside the buckets below
-claude      over 150k  3 requests (42.9%) · 86.4% of 1.3M context tokens
-claude ctx       ~50k      3 ( 42.9%) ·     84k tok
-              50~150k      1 ( 14.3%) ·     89k tok
-             150~300k      2 ( 28.6%) ·    402k tok
-             300~600k      0 (  0.0%) ·       0 tok
-                600k~      1 ( 14.3%) ·    701k tok
-claude last 2026-12-10T09:00 · session-aaa · 7 req · avg 182,229 tok
-```
-
-`--all-repos`는 이 저장소 폴더 대신 그 기계의 모든 프로젝트를 모으고, `--since YYYY-MM-DD`는 그날 이후 시작한 세션만 남긴다. `--claude-dir`·`CTXMAP_CLAUDE_PROJECTS`로 로그 위치를 바꿀 수 있다. 폴더가 없거나, 파일이 400개를 넘거나, 마지막 jsonl 줄이 쓰다 만 상태여도 오류 대신 한 줄 설명과 더 작은 숫자로 끝난다.
+`SessionStart` 후크가 `.ctxmap/session`에 대화 id를 남기면(이미 `.ctxmap/`이 있는 저장소에서만), 각 기록에 `session`·`agent`가 붙는다. `ctxmap usage`는 최신 세션 한 줄을, `--sessions`는 세션마다 호출 수·토큰 합계·시간 범위를, `--current`는 지금 세션만 보여 준다.
 
 ## 세션 인수인계 — `handoff`와 `hook`
 
@@ -362,16 +345,13 @@ note docs/HANDOFF.md · baseline 482e5b6 (+0 commits) · written 36s ago
 
 기준선 커밋은 `.ctxmap/index.db`의 `meta` 테이블과 노트 첫 주석 두 곳에 있다. 인덱스는 재구축되는 캐시이므로 오래 남는 사본은 노트다. `.ctxmap/`을 지워도 다음 실행이 파일에서 커밋을 다시 읽는다.
 
-### `--auto` — 끝나는 세션이 스스로 채운다
+### 쓰기 — 에이전트가 직접
 
 ```bash
-ctxmap handoff --auto --transcript ~/.claude/projects/-Users-me-proj/<session>.jsonl   # 출력만
-ctxmap handoff --auto --transcript <로그> --write                                      # 저장
+ctxmap handoff --set --stdin < note.md      # 준 칸만 바꾸고 나머지는 그대로
 ```
 
-세션 로그의 마지막 400줄을 뒤에서부터 읽고(로그는 수백 MB라 통째로 파싱하지 않는다), 파일이 증명할 수 있는 칸만 채운다. `목표`는 마지막 실제 user 메시지(도구 결과·`<system-reminder>` 제외, 200자), `지금까지`는 마지막 assistant 메시지, `건드린 파일`은 git에서. `다음 한 수`·`정한 것`·`금지`는 이 모드가 **건드리지 않는다**. 지난 세션이 쓴 금지를 아무 말 없는 후크가 지우면 사고가 난다. 아무도 쓰지 않은 칸에는 지어낸 문장 대신 `_(자동 — 이어받는 세션이 채움)_`이 들어간다. 깨진 줄, 빈 로그, 없는 파일은 "덜 채워짐"일 뿐 실패가 아니다.
-
-쓰기는 임시 파일 + `os.replace`로 하고, 내용이 같으면(섹션 해시) 다시 쓰지 않는다. Codex는 매 턴 notify를 부르므로, 턴마다 새 시각이 찍히면 턴마다 git diff가 생긴다.
+MCP에서는 `handoff_write`가 같은 일을 한다. 노트를 대신 써 주는 자동 장치는 없다. 예전 `--auto`는 대화 기록에서 마지막 사용자 메시지를 긁어 `목표`에 넣었는데, "안녕"이나 "진행해줘"가 목표가 되고 같은 폴더의 다른 세션이 노트를 덮어써서 뺐다. 목표와 다음 한 수는 일을 한 에이전트만 안다.
 
 ### `--brief` — SessionStart 후크가 넣는 것
 
@@ -384,45 +364,26 @@ HANDOFF 482e5b6 2026-12-12T03:33 · 다음: ctxmap/handoff.py에 --auto 골격 �
 
 이름은 한 명령 거리에 있다. 노트 전체를 주입하는 건 노이즈이고, 노트가 있다는 걸 아는 에이전트는 읽을 수 있다.
 
-### `hook` — 세 도구, 세 가지 형식
+### `hook` — SessionStart 한 줄
 
 ```bash
-ctxmap hook session-start                        # Claude Code SessionStart (stdin JSON)
-ctxmap hook stop                                 # Claude Code Stop / PreCompact
-ctxmap hook stop --agent codex                   # Codex notify: 페이로드가 마지막 argv
-ctxmap hook stop --agent antigravity             # Antigravity Stop (stdin JSON)
+ctxmap hook session-start                        # Claude Code (stdin JSON)
+ctxmap hook session-start --agent antigravity    # Antigravity: {"injectSteps": [...]}
 ```
 
-| | 페이로드 | `session-start` 출력 | `stop` 출력 |
-| --- | --- | --- | --- |
-| Claude Code | stdin JSON (`session_id`, `cwd`, `transcript_path`) | 브리프 평문 | 없음, 컨텍스트 기준을 넘으면 `{"systemMessage": …}` 한 줄 |
-| Codex | 마지막 argv JSON (`thread-id`, `cwd`, `input-messages`, `last-assistant-message`) | — (시작 이벤트 없음) | 없음 |
-| Antigravity | stdin JSON (`conversationId`, `cwd`, `transcriptPath`, `fullyIdle`) | `{"injectSteps":[{"systemMessage":{"systemMessage":"…"}}]}` | `{}` (`{"decision":"continue"}`는 절대 안 됨) |
+후크는 에이전트가 여는 모든 폴더(홈 디렉토리 포함)에서 돈다. 그래서 읽기만 한다: `docs/HANDOFF.md`가 있는 저장소에서만 브리프를 찍고, `.ctxmap/`이 이미 있는 곳에서만 `.ctxmap/session`을 갱신하며, 그 밖에는 아무 파일도 만들지 않는다. 페이로드의 `cwd`는 저장소 루트까지 올려서 쓴다. 종료코드는 항상 0이다.
 
-모든 후크는 종료코드 0이고 예외를 스스로 삼킨다. 실패하는 후크는 에이전트 세션을 망가뜨린다. 페이로드의 `cwd`는 저장소 루트까지 올려서 쓰므로, 에이전트가 어느 하위 디렉토리에서 놀았든 노트는 한 곳에 쌓인다. Antigravity의 `Stop`은 `fullyIdle`이 false면 건너뛴다(세션이 아직 안 끝났다).
-
-### `stop` — 컨텍스트가 이미 선을 넘었을 때 한 줄
-
-노트가 세션을 싸게 끊는 쪽이라면, 이건 나머지 반쪽 — 끊을 때가 됐다고 사람에게 말해 주는 쪽이다. `stop`은 `--auto`가 이미 읽는 트랜스크립트 꼬리에서 가장 최근 메인 체인 요청을 찾고(서브에이전트의 `isSidechain` 턴은 세지 않는다. 같은 창을 나눠 쓸 뿐 대화를 키우지 않는다), 그 요청의 `input + cache_creation + cache_read`를 `CTXMAP_CONTEXT_WARN`(기본 `150_000`, `0`이면 끔)과 견준다:
-
-```
-$ ctxmap hook stop
-{"continue": true, "suppressOutput": false, "systemMessage": "ctxmap: context 164k (>150k) — /clear로 새 세션을 열면 docs/HANDOFF.md에서 이어집니다"}
-```
-
-`systemMessage`는 턴을 살려 두지 않고 사람에게 닿는 유일한 Claude Code 출력이다. 종료코드 0인 후크의 평문 stdout·stderr는 아무에게도 닿지 않고("Claude never sees stderr from a hook that exits 0"), `decision`·`hookSpecificOutput.additionalContext`는 턴을 끝내는 대신 Claude를 다시 일하게 한다. 기준 미만이면 예전과 똑같이 무출력이고, `PreCompact`로 불렸을 때도 조용하다(이미 끊는 중이다). 파일이 없거나 JSON 한 줄이 깨졌거나 usage가 없는 페이로드는 0토큰이지 에러가 아니다. Antigravity는 `{}` 그대로 — 그쪽 `Stop` 응답에는 `decision`/`reason`밖에 없고, 사람이 보는 문구는 `"continue"`와 함께 오기 때문에(매 턴 에이전트를 다시 일하게 하는 후크가 된다) 그대로 둔다.
-
-후크는 어느 대화의 호출인지도 `.ctxmap/session`(`{id, agent, started}`)에 남긴다. 이 파일이 있으면 `usage.record()`가 각 줄에 `session`·`agent`를 더하고, 없거나 깨졌으면 둘 다 생략해 옛 로그도 그대로 읽힌다. `ctxmap usage`는 최신 세션 한 줄을, `--sessions`는 세션마다 호출 수·토큰 합계·시간 범위를 보여 준다.
+`ctxmap hook stop`은 예전 버전이 설치한 Stop·PreCompact·Codex `notify` 항목이 매 턴 실패하지 않도록 남겨 둔 빈 명령이다. `hook install`을 다시 돌리면 그 항목이 지워진다.
 
 ### `hook install` — 세 도구 설정에 한 번에 붙이기
 
 ```bash
-ctxmap hook install                            # 이미 깔린 도구만 (~/.claude, ~/.codex, ~/.gemini)
+ctxmap hook install                            # 이미 깔린 도구만 (~/.claude, ~/.gemini)
 ctxmap hook install --agent claude --dry-run   # 바뀔 경로와 키만 보고 쓰지 않음
 ctxmap hook uninstall                          # ctxmap 항목만 제거, 다른 훅은 그대로
 ```
 
-덮어쓰지 않고 병합한다. 무관한 키·훅·주석은 남고, 바뀌는 파일은 `<이름>.bak.<타임스탬프>`로 백업한 뒤 원자적으로 교체하며, Codex의 `notify`가 다른 값으로 이미 잡혀 있으면 `--force` 없이는 건드리지 않는다.
+덮어쓰지 않고 병합한다. 무관한 키·훅·주석은 남고, 바뀌는 파일은 `<이름>.bak.<타임스탬프>`로 백업한 뒤 원자적으로 교체한다. 예전 버전이 넣은 Stop·PreCompact 항목과 Codex `notify`(ctxmap 것일 때만)는 install·uninstall 모두 지운다.
 
 ## `map`의 세부
 
@@ -525,7 +486,7 @@ source(대상 본문)  >  callers/callees(깊이 1, 실제 스니펫)  >  tests 
 ## 개발
 
 ```bash
-.venv/bin/python -m pytest tests -q          # 168개
+.venv/bin/python -m pytest tests -q          # 195개
 .venv/bin/python bench.py .                  # 위 실측 수치
 python samples/make_samples.py               # samples/ 재생성
 python docs/make_preview.py --root .         # 미리보기 이미지 2장 재생성
@@ -544,13 +505,13 @@ ctxmap/
   ctxmap/find.py          rg/git/python 검색, 심볼 그룹핑·랭킹, find 페이로드
   ctxmap/render.py        토큰 계수·예산 절단
   ctxmap/gitx.py          git log·status 조회
-  ctxmap/usage.py         .ctxmap/usage.jsonl 사용 기록(append)·집계, .ctxmap/session, Claude 세션 로그
-  ctxmap/handoff.py       docs/HANDOFF.md: 쓰기·읽기·움직임·--auto·--brief·후크 진입점
-  ctxmap/hooks.py         hook install/uninstall: 세 도구 전역 설정 병합·백업·복원
+  ctxmap/usage.py         .ctxmap/usage.jsonl 사용 기록(append)·집계, .ctxmap/session
+  ctxmap/handoff.py       docs/HANDOFF.md: 쓰기·읽기·움직임·--brief
+  ctxmap/hooks.py         hook session-start, install/uninstall: 전역 설정 병합·백업·복원
   ctxmap/mcp_server.py    stdio JSON-RPC MCP 서버 (map/focus/find) + `instructions`
   ctxmap/ui.py            `ctxmap ui`: 읽기 전용 HTTP 뷰어(색인 펼치기·노드 고르기)
   ctxmap/ui_static/       뷰어 정적 자산 ctxmap.js·ctxmap.css (패키지에 포함)
-  tests/                  pytest 202개 (증분·tests 엣지·예산·추출·MCP·find·백엔드·미추적·작업트리·downstream 본문·유틸 필터·사용 기록·Claude 로그·UI)
+  tests/                  pytest 195개 (증분·tests 엣지·예산·추출·MCP·find·백엔드·미추적·작업트리·downstream 본문·유틸 필터·사용 기록·handoff·hook·UI)
   bench.py                실측 스크립트
   samples/                데모 프로젝트에서 뽑은 실제 출력 3개 + 재생성 스크립트
   docs/                   미리보기 이미지 2장 + 재생성 스크립트

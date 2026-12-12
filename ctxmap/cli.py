@@ -194,7 +194,7 @@ def _session_rows(report: dict, current: str, detail: bool) -> list[str]:
     if not report["count"]:
         if current:
             return [f"sessions    {current[:12]} · 0 calls in this session"]
-        return ["sessions    no session file - hooks are not writing one (.ctxmap/session)"]
+        return ["sessions    none recorded (the SessionStart hook writes .ctxmap/session)"]
     if not detail and not current:
         latest = report["list"][0]
         agent = latest["agent"] or "cli"
@@ -221,113 +221,23 @@ def _big(n: int) -> str:
     return f"{n:,}"
 
 
-def _claude_rows(report: dict) -> list[str]:
-    """The `claude` block: what the agent's own logs say the context really cost.
-
-    `usage.jsonl` counts what ctxmap handed over; only this half says whether those
-    handovers landed in a conversation already carrying 200k tokens.
-    """
-    if not report.get("available"):
-        return [
-            f"claude      {report['dir']} not found - Claude Code keeps its session logs there"
-            f" (--claude-dir or {usage.CLAUDE_ENV})"
-        ]
-    if not report["sessions"]:
-        where = report["dir"] if report["scope"] == "all" else f"{report['dir']}/{report['scope']}"
-        hint = "" if report["scope"] == "all" else " - try --all-repos"
-        since = f" since {report['since']}" if report.get("since") else ""
-        return [f"claude      0 sessions in {where}{since}{hint}"]
-
-    sessions = report["sessions"]
-    since = f" · since {report['since']}" if report.get("since") else ""
-    out = [
-        f"claude      {sessions:,} session{'s' if sessions != 1 else ''} · {report['requests']:,} requests"
-        f" · avg {report['avg_context']:,} tok/request (median {report['median_context']:,}){since}"
-    ]
-    if report["sidechain_requests"]:
-        side = report["sidechain_requests"]
-        out.append(
-            f"claude      subagent {side:,} request{'s' if side != 1 else ''}"
-            f" · {_big(report['sidechain_context'])} tok - outside the buckets below"
-        )
-    out.append(
-        f"claude      over 150k  {report['over']:,} requests ({report['over_requests_pct']:.1f}%)"
-        f" · {report['over_context_pct']:.1f}% of {_big(report['context'])} context tokens"
-    )
-    for index, bucket in enumerate(report["buckets"]):
-        lead = "claude ctx " if index == 0 else "           "
-        out.append(
-            f"{lead} {bucket['label']:>9}  {bucket['requests']:>5,} ({bucket['requests_pct']:>5.1f}%)"
-            f" · {_big(bucket['context']):>7} tok"
-        )
-    if report["scope"] == "all" and len(report["projects"]) > 1:
-        out.append(f"claude repo  {len(report['projects'])} projects, by context")
-        for project in report["projects"][:5]:
-            count = project["sessions"]
-            out.append(
-                f"  {project['name'][-34:]:<34}{count:>3} session{'s' if count != 1 else ' '}"
-                f" · {project['requests']:>4} req · avg {project['avg_context']:>7,} tok"
-            )
-        if len(report["projects"]) > 5:
-            out.append(f"  ... {len(report['projects']) - 5} more")
-    latest = report.get("latest")
-    if latest:
-        out.append(
-            f"claude last {latest['start'][:16]} · {latest['id'][:12]}"
-            f" · {latest['requests']} req · avg {latest['avg_context']:,} tok"
-        )
-    unread = report.get("files_total", 0) - report.get("files", 0)
-    if unread > 0:
-        out.append(f"claude      {unread:,} older log files not read (newest {report['files']:,} first)")
-    return out
-
-
 def cmd_usage(args) -> int:
     root_path = Path(args.root).resolve()
     rows = usage.read(root_path)
     current = usage.read_session(root_path).get("id", "")
     if args.current and not current:
-        print("ctxmap usage: no session recorded in .ctxmap/session - hooks are not writing one", file=sys.stderr)
+        print("ctxmap usage: no session recorded in .ctxmap/session", file=sys.stderr)
     report = usage.sessions(rows, current if args.current else "")
-    want_claude = bool(args.sessions or args.all_repos or args.since or args.claude_dir)
-    claude = None
-    if want_claude:
-        claude = usage.claude_usage(
-            root_path,
-            claude_dir_override=args.claude_dir,
-            all_repos=args.all_repos,
-            since=args.since,
-        )
     if args.json:
-        payload = {"usage": usage.summary(rows), "sessions": report}
-        if claude is not None:
-            payload["claude"] = claude
-        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        print(json.dumps({"usage": usage.summary(rows), "sessions": report}, ensure_ascii=False, indent=2))
         return 0
     lines = _usage_rows(root_path)
     lines.extend(_session_rows(report, current if args.current else "", args.sessions))
-    if claude is not None:
-        lines.extend(_claude_rows(claude))
     print("\n".join(lines))
     return 0
 
 
 def cmd_handoff(args) -> int:
-    if args.auto:
-        res = handoff.write_auto(args.root, args.transcript, None, save=args.write)
-        if args.json:
-            print(json.dumps({k: v for k, v in res.items() if k != "text"}, ensure_ascii=False, indent=2))
-        elif args.write:
-            if res.get("written"):
-                print(f"wrote {res['note']} · baseline {res['baseline'] or 'none'} · goal {'from the transcript' if res['goal'] else 'empty (placeholder left)'}")
-            elif res.get("unchanged"):
-                print(f"{res['note']} unchanged - not rewritten")
-            else:
-                print(f"could not write {res['note']}: {res.get('error', 'unknown error')}", file=sys.stderr)
-                return 1
-        else:
-            print(res["text"], end="")
-        return 0
     if args.brief:
         print(handoff.brief(handoff.payload(args.root)), end="")
         return 0
@@ -369,14 +279,14 @@ def cmd_handoff(args) -> int:
 
 def cmd_hook(args) -> int:
     try:
-        return handoff.hook(args.event, args.agent, args.rest, args.root)
+        return hooks.run(args.event, args.agent, args.root)
     except Exception:  # noqa: BLE001 - a hook must never fail
         return 0
 
 
 def cmd_hook_install(args) -> int:
     results = hooks.install(home=args.home or None, agents=args.agent, bin_path=args.bin,
-                            dry_run=args.dry_run, force=args.force)
+                            dry_run=args.dry_run)
     print(hooks.render("install", hooks.resolve_command(args.bin), results,
                        args.dry_run, args.home or None))
     return 1 if any(r.action == "error" for r in results) else 0
@@ -443,32 +353,23 @@ def build_parser() -> argparse.ArgumentParser:
     us.add_argument("--json", action="store_true", help="machine-readable output")
     us.add_argument("--sessions", action="store_true", help="one line per session, not just the latest")
     us.add_argument("--current", action="store_true", help="only the session in .ctxmap/session")
-    us.add_argument("--all-repos", action="store_true",
-                    help="aggregate every Claude project's logs, not just this repository's")
-    us.add_argument("--since", default="",
-                    help="with --sessions: only Claude sessions that started on or after YYYY-MM-DD")
-    us.add_argument("--claude-dir", default="",
-                    help="Claude Code projects directory (default ~/.claude/projects, else CTXMAP_CLAUDE_PROJECTS)")
     us.set_defaults(func=cmd_usage)
 
-    h = sub.add_parser("handoff", help="session handoff note (docs/HANDOFF.md): read, --set, --auto, --brief, --check")
+    h = sub.add_parser("handoff", help="session handoff note (docs/HANDOFF.md): read, --set, --brief, --check")
     h.add_argument("--root", default=".", help="repository root (default: .)")
     h.add_argument("--json", action="store_true", help="machine-readable output")
     h.add_argument("--full", action="store_true", help="print every changed file (default: 12 lines)")
     h.add_argument("--check", action="store_true", help="verdict only; exit 1 when the note is stale")
     h.add_argument("--set", action="store_true", help="write the note and record the baseline commit")
     h.add_argument("--stdin", action="store_true", help="read the note body from stdin (with --set)")
-    h.add_argument("--auto", action="store_true", help="fill the mechanical sections from a transcript or payload")
-    h.add_argument("--transcript", default="", help="session log to read (jsonl); last 400 lines")
-    h.add_argument("--write", action="store_true", help="with --auto: save the note instead of printing it")
     h.add_argument("--brief", action="store_true", help="two lines, ~35 tokens, for a SessionStart hook")
     h.set_defaults(func=cmd_handoff)
 
-    hook = sub.add_parser("hook", help="hook entry point for Claude Code, Codex and Antigravity; install/uninstall it")
+    hook = sub.add_parser("hook", help="SessionStart hook for Claude Code and Antigravity; install/uninstall it")
     events = hook.add_subparsers(dest="event", required=True)
     for name, help_text in (
-        ("session-start", "print the brief (JSON for Antigravity), record the session id"),
-        ("stop", "auto-write the handoff note, then one line past CTXMAP_CONTEXT_WARN"),
+        ("session-start", "print the brief when the repo has a note (JSON for Antigravity)"),
+        ("stop", "no-op, kept for configs an older ctxmap installed"),
     ):
         ev = events.add_parser(name, help=help_text)
         ev.add_argument("--agent", default="claude", choices=["claude", "codex", "antigravity"])
@@ -481,8 +382,6 @@ def build_parser() -> argparse.ArgumentParser:
                      help="which agent (default: all of the ones installed in this home)")
     ins.add_argument("--bin", default="", help="path to the ctxmap executable (default: PATH, else this Python)")
     ins.add_argument("--dry-run", action="store_true", help="print what would change, write nothing")
-    ins.add_argument("--force", action="store_true",
-                     help="codex only: replace an unrelated `notify` (after a backup)")
     ins.add_argument("--home", default="", help="home directory to write under (default: ~)")
     ins.set_defaults(func=cmd_hook_install)
 

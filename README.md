@@ -32,9 +32,9 @@ An agent asked "where is `focus_payload` built, and what calls it?" does roughly
 - **`find`** — a text search (ripgrep, `git grep`, or a plain Python scan) regrouped by symbol, so the hits arrive with their owners, callers, tests and two hops of downstream instead of as raw lines.
 - **`serve`** — the same three operations as MCP tools (`ctxmap_map`, `ctxmap_focus`, `ctxmap_find`) over stdio, no SDK dependency, plus `handoff_read` / `handoff_write` so a session that ends inside an MCP client still reads the last note and leaves its own.
 - **`ui`** — the pack the agent gets, in the browser: pick a symbol on the call graph and see its focus pack, token by token.
-- **`stats` / `usage`** — index counters plus how many tokens and milliseconds `map`/`focus`/`find` have actually spent, logged to `.ctxmap/usage.jsonl`; `usage --sessions` groups those calls by the agent conversation a hook recorded and adds what Claude Code's own logs say each request's context really was (`--all-repos`, `--since`, `--json`).
+- **`stats` / `usage`** — index counters plus how many tokens and milliseconds `map`/`focus`/`find` have actually spent, logged to `.ctxmap/usage.jsonl`; `usage --sessions` groups those calls by the agent conversation the SessionStart hook recorded (`--current`, `--json`).
 - **`handoff`** — a session that is about to be cut short writes `docs/HANDOFF.md` (goal, done, next step, files, decisions, open questions, prohibitions). The next session reads it back with what changed since: staged, uncommitted, untracked and gone files, plus the one line that matters — is the "next step" the note names already in the tree?
-- **`hook`** — one entry point for Claude Code, Codex and Antigravity (`session-start` prints a two-line brief, `stop` auto-writes the note and — once the transcript's context is past `CTXMAP_CONTEXT_WARN`, 150k by default — says one line through Claude Code's `systemMessage` without blocking the stop), so no session ends without a note and none starts blind. `hook install` writes those entries into each tool's global config.
+- **`hook`** — a `SessionStart` hook for Claude Code and Antigravity that prints the two-line brief in a repository that has a note. It only reads and creates no file; the agent writes the note itself with `handoff_write` before it stops. `hook install` writes the entry into each tool's global config.
 
 Parsing is tree-sitter for Python, JavaScript and TypeScript. Token counting uses `tiktoken`'s `cl100k_base` when it is installed, otherwise a heuristic that stays within about 7% on source code.
 
@@ -134,16 +134,13 @@ note docs/HANDOFF.md · baseline 482e5b6 (+0 commits) · written 36s ago
 
 The baseline commit lives in `.ctxmap/index.db`'s `meta` table *and* in the note's first comment. The index is a rebuildable cache, so the note is the durable copy: delete `.ctxmap/` and the next run reads the commit back out of the file.
 
-### `--auto`: a session that is ending fills the note itself
+### Writing: the agent does it
 
 ```bash
-ctxmap handoff --auto --transcript ~/.claude/projects/-Users-me-proj/<session>.jsonl   # print
-ctxmap handoff --auto --transcript <log> --write                                       # save
+ctxmap handoff --set --stdin < note.md      # sections given replace, the rest stay
 ```
 
-It reads the last 400 lines of the session log backwards (those logs run to hundreds of megabytes; nothing is parsed whole) and fills only what a file can prove: `목표` from the last real user message (tool results and `<system-reminder>` blocks dropped, 200 characters), `지금까지` from the last assistant message, `건드린 파일` from git. `다음 한 수`, `정한 것` and `금지` are read-only for it — a rule the last session wrote is not erased by a hook with nothing to say — and sections nobody wrote get `_(자동 — 이어받는 세션이 채움)_` instead of invented prose. A broken line, an empty log or a missing file just means less is filled.
-
-Writes go through a temp file and `os.replace`, and an unchanged note (same sections, hashed) is not rewritten: Codex calls its notify hook on every turn, and a new timestamp per turn would be a git diff per turn.
+Over MCP, `handoff_write` does the same. Nothing writes the note for the agent: the old `--auto` scraped the last user message into `목표`, which made "hi" or "go on" the goal, and another session in the same folder overwrote the note on its own turn. Only the agent that did the work knows the goal and the next step.
 
 ### `--brief`: what a SessionStart hook injects
 
@@ -156,64 +153,26 @@ HANDOFF 482e5b6 2026-12-12T03:33 · 다음: ctxmap/handoff.py에 --auto 골격 �
 
 The names are one command away: injecting the whole note is noise, and an agent that knows the note exists can read it.
 
-### `hook`: three agents, three dialects
+### `hook`: one SessionStart line
 
 ```bash
-ctxmap hook session-start                        # Claude Code SessionStart (stdin JSON)
-ctxmap hook stop                                 # Claude Code Stop / PreCompact
-ctxmap hook stop --agent codex                   # Codex notify: payload is the last argv item
-ctxmap hook stop --agent antigravity             # Antigravity Stop (stdin JSON)
+ctxmap hook session-start                        # Claude Code (stdin JSON)
+ctxmap hook session-start --agent antigravity    # Antigravity: {"injectSteps": [...]}
 ```
 
-| | payload | `session-start` output | `stop` output |
-| --- | --- | --- | --- |
-| Claude Code | stdin JSON (`session_id`, `cwd`, `transcript_path`) | the brief as plain text | nothing, or one `{"systemMessage": …}` line past the context limit |
-| Codex | last argv JSON (`thread-id`, `cwd`, `input-messages`, `last-assistant-message`) | — (no session-start event) | nothing |
-| Antigravity | stdin JSON (`conversationId`, `cwd`, `transcriptPath`, `fullyIdle`) | `{"injectSteps":[{"systemMessage":{"systemMessage":"…"}}]}` | `{}`, never `{"decision":"continue"}` |
+The hook runs in every folder an agent opens, home directory included, so it only reads: it prints the brief only where `docs/HANDOFF.md` exists, updates `.ctxmap/session` (`{id, agent, started}`, which `usage --sessions` groups by) only where `.ctxmap/` already exists, and creates no file anywhere else. The payload's `cwd` is pulled up to the repository root. It always exits 0.
 
-Every hook exits 0 and swallows its own errors: a failing hook breaks the agent's session. The payload's `cwd` is pulled up to the repository root, so the note lands in one place whichever subdirectory the agent was working in. Antigravity's `Stop` is skipped while `fullyIdle` is false — the session is not over.
-
-### `stop`: one line when the context is already over the line
-
-The note is cheap to end a session with; this is the other half — telling the person it is time. On `stop`, the same transcript tail `--auto` reads is checked for its newest main-chain request (subagent `isSidechain` turns do not count: they share the window without growing the conversation) and `input + cache_creation + cache_read` of that request is compared with `CTXMAP_CONTEXT_WARN` (`150_000` by default, `0` = off):
-
-```
-$ ctxmap hook stop
-{"continue": true, "suppressOutput": false, "systemMessage": "ctxmap: context 164k (>150k) — /clear로 새 세션을 열면 docs/HANDOFF.md에서 이어집니다"}
-```
-
-`systemMessage` is the one Claude Code output that reaches the person without keeping the turn alive: plain stdout and stderr of an exit-0 hook reach nobody ("Claude never sees stderr from a hook that exits 0"), and `decision` or `hookSpecificOutput.additionalContext` send Claude back to work instead of ending the turn. Under the limit the hook prints nothing at all, the same as before; under `PreCompact` it stays silent too, because the cut is already under way; and a missing path, a broken JSON line or a payload without usage is 0 tokens, not an error. Antigravity stays `{}` — its `Stop` reply has only `decision`/`reason`, where the text a person sees comes with `"continue"`, a hook that keeps the agent working every turn.
-
-Hooks also record which conversation a run belongs to, in `.ctxmap/session` (`{id, agent, started}`). `usage.record()` adds `session` and `agent` to each line when that file exists and omits both when it does not, so older logs still read; `ctxmap usage` prints one line for the newest session and `--sessions` prints one per session with calls, token sum and time range.
-
-The other half of `--sessions` comes from Claude Code itself: `.ctxmap/usage.jsonl` knows what ctxmap handed over, only `~/.claude/projects/<root with dashes>/*.jsonl` knows how large the context of each request then was. Those logs are read, never written (`--claude-dir` or `CTXMAP_CLAUDE_PROJECTS` to point elsewhere), `requestId` deduped because one request is written more than once, subagent turns (`isSidechain`) counted apart, and a request's context read as `input + cache_creation + cache_read`. The report is the number that decides when a session must be cut: the over-150k requests, the share of all context tokens they hold, and five buckets.
-
-```
-$ ctxmap usage --root ~/src/my-project --sessions
-usage       3 calls · avg 90 tok · avg 535 ms (cli 3)
-sessions    1 · 3 calls · 270 tok
-claude      1 session · 7 requests · avg 182,229 tok/request (median 88,800)
-claude      subagent 1 request · 214k tok - outside the buckets below
-claude      over 150k  3 requests (42.9%) · 86.4% of 1.3M context tokens
-claude ctx       ~50k      3 ( 42.9%) ·     84k tok
-              50~150k      1 ( 14.3%) ·     89k tok
-             150~300k      2 ( 28.6%) ·    402k tok
-             300~600k      0 (  0.0%) ·       0 tok
-                600k~      1 ( 14.3%) ·    701k tok
-claude last 2026-12-10T09:00 · session-aaa · 7 req · avg 182,229 tok
-```
-
-`--all-repos` replaces this repository's folder with every project on the machine, `--since YYYY-MM-DD` keeps sessions that started on or after a date, and `--json` carries the whole report (`buckets`, `projects`, `latest`) for a script. A missing directory, 400+ files or a torn last JSONL line all end as a smaller number with one line saying so, never as a traceback.
+`ctxmap hook stop` is a no-op kept so the Stop / PreCompact / Codex `notify` entries an older version installed do not fail every turn; running `hook install` again removes them.
 
 ### `hook install`: writing those entries once
 
 ```bash
-ctxmap hook install                            # only the agents already installed (~/.claude, ~/.codex, ~/.gemini)
+ctxmap hook install                            # only the agents already installed (~/.claude, ~/.gemini)
 ctxmap hook install --agent claude --dry-run   # show the paths and keys that would change, write nothing
 ctxmap hook uninstall                          # take the ctxmap entries back out; every other hook stays
 ```
 
-A merge, not a rewrite: unrelated keys, hooks and comments survive, every changed file is backed up as `<name>.bak.<timestamp>` and replaced atomically, and a Codex `notify` someone else already set is left alone unless `--force`.
+A merge, not a rewrite: unrelated keys, hooks and comments survive, every changed file is backed up as `<name>.bak.<timestamp>` and replaced atomically. The Stop / PreCompact entries and the Codex `notify` (only when it is ctxmap's) an older version wrote are removed by both install and uninstall.
 
 ## How it is put together
 
@@ -381,7 +340,7 @@ The graph takes hub symbols and files you are editing as seeds, then grows to 18
 ## Development
 
 ```bash
-.venv/bin/python -m pytest tests -q          # 168 tests
+.venv/bin/python -m pytest tests -q          # 195 tests
 .venv/bin/python bench.py .                  # the numbers above
 python samples/make_samples.py               # regenerate samples/ from a throwaway demo project
 python docs/make_preview.py --root .         # regenerate the two images above
@@ -398,13 +357,13 @@ ctxmap/
   ctxmap/find.py          ripgrep / git grep / python search, grouping and ranking
   ctxmap/render.py        token counting and budget trimming
   ctxmap/gitx.py          git log and status, lock-free
-  ctxmap/usage.py         .ctxmap/usage.jsonl, append-only, plus .ctxmap/session and Claude's logs
-  ctxmap/handoff.py       docs/HANDOFF.md: write, read, drift, --auto, --brief, hook entry
-  ctxmap/hooks.py         hook install/uninstall: the three agents' global config files
+  ctxmap/usage.py         .ctxmap/usage.jsonl, append-only, plus .ctxmap/session
+  ctxmap/handoff.py       docs/HANDOFF.md: write, read, drift, --brief
+  ctxmap/hooks.py         hook session-start, install/uninstall of the global config entries
   ctxmap/mcp_server.py    MCP over stdio
   ctxmap/ui.py            read-only HTTP viewer
   ctxmap/ui_static/       viewer assets, packaged with the module
-  tests/                  pytest, 202 tests
+  tests/                  pytest, 195 tests
   samples/                real output from a demo project, plus the script that makes it
   docs/                   preview images and the script that draws them
   bench.py                measurement script

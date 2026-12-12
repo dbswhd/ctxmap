@@ -1,11 +1,16 @@
-"""Put `ctxmap hook` into each agent's global config - and take it back out again.
+"""`ctxmap hook session-start`, and putting it into each agent's global config.
 
-`ctxmap hook session-start|stop` is the entry point every agent calls; this module is
-what writes that call into the agent's own settings file:
+The hook only reads: in a repository that has a `docs/HANDOFF.md`, it prints the two-line
+brief.  It never writes a note (the agent does that with `handoff_write`) and never
+creates a file in a folder ctxmap was not already used in - it runs in every folder an
+agent opens, home directory included.
 
-  ~/.claude/settings.json        Claude Code   hooks.SessionStart / PreCompact / Stop
-  ~/.codex/config.toml           Codex CLI     top-level `notify`
-  ~/.gemini/config/hooks.json    Antigravity   flat SessionStart / Stop arrays
+  ~/.claude/settings.json        Claude Code   hooks.SessionStart
+  ~/.gemini/config/hooks.json    Antigravity   flat SessionStart array
+  ~/.codex/config.toml           Codex CLI     nothing; an old ctxmap `notify` is removed
+
+Earlier versions also hooked Stop / PreCompact / Codex `notify` to write the note; install
+and uninstall both take those entries out.
 
 Three rules decide the shape of everything here:
 
@@ -24,6 +29,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import select
 import shlex
 import shutil
 import stat
@@ -34,6 +40,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from . import gitx, handoff, usage
+
 AGENTS = ("claude", "codex", "antigravity")
 
 # The directory whose presence means "this agent is installed here".
@@ -42,19 +50,15 @@ CONFIG_DIRS = {"claude": ".claude", "codex": ".codex", "antigravity": ".gemini"}
 # Claude reads hooks as `{event: [{"matcher": ..., "hooks": [{"type", "command"}]}]}`.
 CLAUDE_EVENTS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("SessionStart", ("session-start",)),
-    ("PreCompact", ("stop", "--agent", "claude")),
-    ("Stop", ("stop", "--agent", "claude")),
 )
+CLAUDE_LEGACY = ("PreCompact", "Stop")  # removed on install too
 
-# Antigravity's file is the same two events without the matcher/hooks nesting.
+# Antigravity's file is the same event without the matcher/hooks nesting.
 ANTIGRAVITY_EVENTS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("SessionStart", ("session-start", "--agent", "antigravity")),
-    ("Stop", ("stop", "--agent", "antigravity")),
 )
+ANTIGRAVITY_LEGACY = ("Stop",)
 ANTIGRAVITY_TIMEOUT_MS = 5000
-
-# Codex calls `notify` with the event JSON appended to this argv.
-CODEX_TAIL = ("hook", "stop", "--agent", "codex")
 
 _MARK = {
     "installed": "+",
@@ -229,11 +233,12 @@ def _sync_claude(doc: dict, argv: list[str], remove: bool) -> tuple[str, str]:
         return "skipped", "`hooks` is not a JSON object - left alone"
     changed = False
     touched: list[str] = []
-    for event, tail in CLAUDE_EVENTS:
+    plan = [(e, t, remove) for e, t in CLAUDE_EVENTS] + [(e, (), True) for e in CLAUDE_LEGACY]
+    for event, tail, drop in plan:
         target = _hook_cmd(argv, tail)
         groups = hooks.get(event)
         if groups is None:
-            if remove:
+            if drop:
                 continue
             hooks[event] = [{"hooks": [{"type": "command", "command": target}]}]
             changed = True
@@ -241,14 +246,14 @@ def _sync_claude(doc: dict, argv: list[str], remove: bool) -> tuple[str, str]:
             continue
         if not isinstance(groups, list):
             return "skipped", f"`hooks.{event}` is not an array - left alone"
-        found, moved = _claude_event(groups, target, remove)
-        if not found and not remove:
+        found, moved = _claude_event(groups, target, drop)
+        if not found and not drop:
             groups.append({"hooks": [{"type": "command", "command": target}]})
             moved = True
         if found or moved:
             touched.append(event)
         changed = changed or moved
-        if remove and moved and not groups:
+        if drop and moved and not groups:
             del hooks[event]
     if remove and changed and not hooks:
         del doc["hooks"]
@@ -268,11 +273,12 @@ def _sync_antigravity(doc: dict, argv: list[str], remove: bool) -> tuple[str, st
         holder = doc["hooks"]
     changed = False
     touched: list[str] = []
-    for event, tail in ANTIGRAVITY_EVENTS:
+    plan = [(e, t, remove) for e, t in ANTIGRAVITY_EVENTS] + [(e, (), True) for e in ANTIGRAVITY_LEGACY]
+    for event, tail, drop in plan:
         target = _hook_cmd(argv, tail)
         entries = holder.get(event)
         if entries is None:
-            if remove:
+            if drop:
                 continue
             holder[event] = [{"type": "command", "command": target, "timeout": ANTIGRAVITY_TIMEOUT_MS}]
             changed = True
@@ -285,7 +291,7 @@ def _sync_antigravity(doc: dict, argv: list[str], remove: bool) -> tuple[str, st
             if not (isinstance(entry, dict) and is_ours(entry.get("command"))):
                 continue
             hit = True
-            if remove:
+            if drop:
                 entries.remove(entry)
                 changed = True
                 continue
@@ -298,12 +304,12 @@ def _sync_antigravity(doc: dict, argv: list[str], remove: bool) -> tuple[str, st
             if entry.get("timeout") is None:
                 entry["timeout"] = ANTIGRAVITY_TIMEOUT_MS
                 changed = True
-        if not hit and not remove:
+        if not hit and not drop:
             entries.append({"type": "command", "command": target, "timeout": ANTIGRAVITY_TIMEOUT_MS})
             changed = True
-        if hit or (not remove and entries):
+        if hit or (not drop and entries):
             touched.append(event)
-        if remove and hit and not entries:
+        if drop and hit and not entries:
             del holder[event]
     if remove and changed and not holder:
         doc.pop("hooks", None)
@@ -315,11 +321,6 @@ def _sync_antigravity(doc: dict, argv: list[str], remove: bool) -> tuple[str, st
 # --------------------------------------------------------------------------- #
 # Codex CLI: one top-level `notify` in TOML
 # --------------------------------------------------------------------------- #
-def _toml_value(value: list[str]) -> str:
-    # TOML basic strings take the same escapes JSON writes.
-    return "[" + ", ".join(json.dumps(v, ensure_ascii=False) for v in value) + "]"
-
-
 def _depth(line: str) -> int:
     """Bracket depth outside strings - enough to follow a multi-line array."""
     text = re.sub(r'"(?:[^"\\]|\\.)*"', "", line)
@@ -350,21 +351,6 @@ def _toml_span(lines: list[str], key: str) -> tuple[int, int] | None:
     return None
 
 
-def _toml_set(text: str, key: str, value: list[str]) -> str:
-    """Write one top-level key, leaving comments, spacing and every table untouched."""
-    lines = text.splitlines()
-    stmt = f"{key} = {_toml_value(value)}"
-    span = _toml_span(lines, key)
-    if span:
-        start, end = span
-        return "\n".join(lines[:start] + [stmt] + lines[end:]) + "\n"
-    # Root keys have to come before the first table header to stay at the root.
-    at = next((i for i, line in enumerate(lines) if line.lstrip().startswith("[")), len(lines))
-    head, tail = lines[:at], lines[at:]
-    pad = [""] if head and head[-1].strip() else []
-    return "\n".join(head + pad + [stmt] + ([""] + tail if tail else [])) + "\n"
-
-
 def _toml_strip(text: str, key: str) -> str | None:
     """Remove one top-level key; None when it is not there."""
     lines = text.splitlines()
@@ -387,29 +373,15 @@ def _short(value: object, width: int = 60) -> str:
     return text if len(text) <= width else text[: width - 1] + "…"
 
 
-def _sync_codex(text: str, argv: list[str], remove: bool, force: bool) -> tuple[str | None, str, str]:
-    """(new text or None, action, detail).  Raises TOMLDecodeError on a broken file."""
-    data = tomllib.loads(text)
-    current = data.get("notify")
-    ours = is_ours(current) if current is not None else False
-    target = list(argv) + [*CODEX_TAIL]
-    if remove:
-        if current is None:
-            return None, "absent", "no notify"
-        if not ours:
-            return None, "skipped", f"notify is not ctxmap ({_short(current)}) - left alone"
-        new = _toml_strip(text, "notify") or ""
-        return new, "changed", "notify"
-    if current is not None and not ours and not force:
-        return None, "skipped", (
-            f"notify is already set ({_short(current)}) - left alone; --force replaces it after a backup"
-        )
-    if ours and list(current) == target:
-        return None, "unchanged", ""
-    new = _toml_set(text, "notify", target)
-    if tomllib.loads(new).get("notify") != target:  # never write what we cannot read back
-        return None, "error", "the edited TOML did not parse back - left alone"
-    return new, "changed", "notify"
+def _sync_codex(text: str) -> tuple[str | None, str, str]:
+    """Take out a `notify` an older ctxmap wrote; someone else's is left alone.
+    (new text or None, action, detail).  Raises TOMLDecodeError on a broken file."""
+    current = tomllib.loads(text).get("notify")
+    if current is None:
+        return None, "absent", "no notify"
+    if not is_ours(current):
+        return None, "absent", "notify is not ctxmap - left alone"
+    return _toml_strip(text, "notify") or "", "changed", "notify (old ctxmap entry)"
 
 
 # --------------------------------------------------------------------------- #
@@ -448,17 +420,16 @@ def _sync_json_agent(agent: str, home: Path, argv: list[str], remove: bool, dry_
     return Result(agent, path, action, detail, backup)
 
 
-def _sync_codex_agent(home: Path, argv: list[str], remove: bool, dry_run: bool, force: bool) -> Result:
+def _sync_codex_agent(home: Path, dry_run: bool) -> Result:
     path = config_path("codex", home)
-    existed = path.exists()
-    if not existed and remove:
+    if not path.exists():
         return Result("codex", path, "absent", "no config file")
     try:
-        text = path.read_text(encoding="utf-8") if existed else ""
+        text = path.read_text(encoding="utf-8")
     except OSError as exc:
         return Result("codex", path, "error", f"{exc.strerror or exc} - left untouched")
     try:
-        new, action, detail = _sync_codex(text, argv, remove, force)
+        new, action, detail = _sync_codex(text)
     except (tomllib.TOMLDecodeError, ValueError) as exc:
         return Result("codex", path, "error", f"config.toml does not parse ({exc}) - left untouched")
     if new is None:
@@ -467,25 +438,19 @@ def _sync_codex_agent(home: Path, argv: list[str], remove: bool, dry_run: bool, 
         backup = _write(path, new, dry_run)
     except OSError as exc:
         return Result("codex", path, "error", f"{exc.strerror or exc} - left untouched")
-    if remove:
-        action = "removed"
-    elif existed:
-        action = "updated"
-    else:
-        action = "installed"
-    return Result("codex", path, action, detail, backup)
+    return Result("codex", path, "removed", detail, backup)
 
 
 # --------------------------------------------------------------------------- #
 # public API
 # --------------------------------------------------------------------------- #
 def install(home: str | os.PathLike | None = None, agents: str = "all", bin_path: str = "",
-            dry_run: bool = False, force: bool = False) -> list[Result]:
+            dry_run: bool = False) -> list[Result]:
     root = _home(home)
     argv = resolve_command(bin_path)
     picked, missing = _targets(agents, root)
     results = [
-        _sync_codex_agent(root, argv, False, dry_run, force)
+        _sync_codex_agent(root, dry_run)  # Codex gets no hook now; only an old one is removed
         if agent == "codex"
         else _sync_json_agent(agent, root, argv, False, dry_run)
         for agent in picked
@@ -494,6 +459,7 @@ def install(home: str | os.PathLike | None = None, agents: str = "all", bin_path
         Result(agent, config_path(agent, root), "missing",
                f"no {CONFIG_DIRS[agent]}/ in this home directory - `--agent {agent}` creates it")
         for agent in missing
+        if agent != "codex"
     )
     return results
 
@@ -504,7 +470,7 @@ def uninstall(home: str | os.PathLike | None = None, agents: str = "all",
     argv = resolve_command()
     picked, _ = _targets(agents, root)
     return [
-        _sync_codex_agent(root, argv, True, dry_run, False)
+        _sync_codex_agent(root, dry_run)
         if agent == "codex"
         else _sync_json_agent(agent, root, argv, True, dry_run)
         for agent in picked
@@ -540,3 +506,74 @@ def render(verb: str, argv: list[str], results: list[Result],
         would = sum(r.action in ("installed", "updated", "removed") for r in results)
         lines.append(f"  {would} file(s) would change" if would else "  nothing to change")
     return "\n".join(lines)
+
+
+# --------------------------------------------------------------------------- #
+# the hook itself: `ctxmap hook session-start`
+# --------------------------------------------------------------------------- #
+def _read_stdin() -> str:
+    """The JSON a hook pipes in; empty when there is no stdin at all."""
+    try:
+        if sys.stdin is None or sys.stdin.isatty():
+            return ""
+        try:  # a hook must never hang waiting for a payload that is not coming
+            ready, _, _ = select.select([sys.stdin], [], [], 3.0)
+            if not ready:
+                return ""
+        except (OSError, ValueError, TypeError):
+            pass
+        return sys.stdin.read()
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
+def stdin_payload() -> dict:
+    try:
+        data = json.loads(_read_stdin().strip() or "{}")
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _root_from(data: dict, fallback: str = "") -> Path:
+    """The agent's cwd from the payload, pulled up to the repository root so the note
+    is found at the top of the repo whichever subdirectory the agent started in."""
+    base = Path(os.path.expanduser(fallback or ".")).resolve()
+    raw = ""
+    for key in ("cwd", "workspace", "project_dir", "projectDir", "root"):
+        value = data.get(key)
+        if isinstance(value, str) and value.strip():
+            raw = value.strip()
+            break
+    cand = Path(os.path.expanduser(raw)) if raw else base
+    if raw and not cand.is_absolute():
+        cand = base / cand
+    top = gitx._run(cand, "rev-parse", "--show-toplevel")
+    return Path(top) if top else cand
+
+
+def run(event: str, agent: str = "claude", root: str = "") -> int:
+    """Always exit 0 and never create a file: this runs in every folder an agent opens.
+
+    `session-start` prints the brief when the repo has a note, and records the session id
+    only where `.ctxmap/` already exists.  `stop` is a no-op kept so a config an older
+    ctxmap installed does not fail every turn until `ctxmap hook install` cleans it up.
+    """
+    try:
+        if event != "session-start":
+            if agent == "antigravity":
+                print("{}")  # Antigravity treats a Stop hook without JSON as a failure
+            return 0
+        data = stdin_payload()
+        where = _root_from(data, root)
+        if (where / ".ctxmap").is_dir():
+            usage.note_session(where, agent, data)
+        text = handoff.brief(handoff.payload(where)) if (where / handoff.NOTE).is_file() else ""
+        if agent == "antigravity":
+            steps = [{"systemMessage": {"systemMessage": text}}] if text.strip() else []
+            print(json.dumps({"injectSteps": steps}, ensure_ascii=False))
+        elif text:
+            print(text, end="")
+    except Exception:  # noqa: BLE001 - a hook never fails, never traces back
+        pass
+    return 0
