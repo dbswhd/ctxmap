@@ -86,12 +86,17 @@ ctxmap usage --sessions --root ~/src/my-project             # 세션별 토큰
 | `--root` | 저장소 루트 (기본 `.`) |
 | `--budget` | 토큰 예산 (map 1200 / focus·find 1800 기본) |
 | `--max-callers` / `--max-callees` | 스니펫으로 보여 줄 이웃 개수 (기본 6) |
+| `--relations` | 심볼의 호출자·테스트 위치와 피호출자 이름만 조회한다. 기본 256토큰, MCP는 `relations: true` |
 | `--show-hidden` | `focus`에서 이름만 일치하는 미검증 호출 후보를 별도 표시 (MCP `show_hidden: true`, 기본 꺼짐) |
 | `--max-symbols` | `find`이 확장할 심볼 수 (기본 3) |
 | `--backend` | `find` 검색 백엔드 `auto`/`rg`/`git`/`python` (기본 auto) |
 | `-i` | `find` 대소문자 무시 (기본은 스마트 케이스) |
 | `--full` | 인덱스 전체 재구축 |
 | `--json` | 구조화 출력 (텍스트·토큰·trimmed 목록·인덱스 수치) |
+
+호출 위치만 필요하면 `ctxmap focus focus_payload --relations`를 쓴다. 이 모드는 소스 본문과 Git 이력을 읽지 않는다. 필요한 위치를 이미 얻었다면 다른 섹션이 생략되어도 다시 조회할 필요가 없다. 일반 `focus`는 기본 1,800토큰을 유지하고 이력이 들어갈 여유가 없을 때 Git 로그 조회를 건너뛴다.
+
+MCP 서버는 마지막 작업 폴더의 파일 목록이 같으면 경로와 색인 대상 분류만 재사용한다. 매 요청마다 Git 파일 목록과 파일 상태를 다시 확인하므로 새 파일과 무시 규칙 변경을 반영한다. [Django 실측 및 재현 방법](docs/benchmark.md#django-521)
 
 환경변수 `CTXMAP_TOKENIZER=chars`를 주면 tiktoken(약 0.3초 임포트)을 건너뛰고 휴리스틱 계수(단어+구두점 ×1.05)를 쓴다. 코드 기준 평균 오차 약 7%다.
 `CTXMAP_NO_LOG=1`이면 사용 기록(`.cache/ctxmap/usage.jsonl`)을 남기지 않는다(벤치마크용).

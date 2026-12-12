@@ -27,7 +27,7 @@ def test_retrieval_benchmark():
         assert result["tasks"]["double"]["task_success"]
     assert report["rg"]["tasks"]["subtotal"]["caller_precision"] == .5
     assert report["focus"]["tasks"]["subtotal"]["task_success"]
-    assert len(report["focus"]["tasks"]["discount"]["response_tokens"]) == 2
+    assert all(len(task["response_tokens"]) == 1 for task in report["focus"]["tasks"].values())
 
 
 def test_edit_requires_direct_sites_and_preserves_unrelated_calls():
@@ -36,3 +36,11 @@ def test_edit_requires_direct_sites_and_preserves_unrelated_calls():
     assert not bench.edit_success("subtotal", {"callers": [], "tests": tests})
     assert not bench.edit_success("subtotal", {"callers": callers, "tests": []})
     assert not bench.edit_success("subtotal", {"callers": callers | {"other.py:unrelated"}, "tests": tests})
+
+
+@pytest.mark.parametrize("trimmed,expected", [(["callees"], 1), (["callers(truncated)"], 2), (["tests"], 2)])
+def test_retry_only_for_requested_sections(monkeypatch, trimmed, expected):
+    monkeypatch.setattr(bench.store, "update", lambda *a, **kw: {})
+    monkeypatch.setattr(bench.query, "focus_payload", lambda *a, **kw: {})
+    monkeypatch.setattr(bench.render, "fit", lambda _, budget: {"tokens": budget, "trimmed": trimmed, "text": ""})
+    assert bench.focus_task(None, None, "subject")[2] == [256, 1800][:expected]
