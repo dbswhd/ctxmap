@@ -146,3 +146,22 @@ def test_the_index_folder_ignores_itself(indexed):
     repo, _, _ = indexed
     assert (repo / ".ctxmap" / ".gitignore").read_text(encoding="utf-8") == "*\n"
     assert ".ctxmap" not in _status(repo)
+
+
+def test_a_name_only_its_own_file_calls_does_not_lead_the_hubs(tmp_path):
+    root = tmp_path / "small"
+    root.mkdir()
+    _git(root, "init", "-q")
+    inner = "".join(f"def use{i}():\n    return h()\n\n\n" for i in range(6))
+    write(root, "static/app.py", "def h():\n    return 1\n\n\n" + inner)
+    write(root, "lib/core.py", "def shared():\n    return 1\n")
+    for i in (1, 2):
+        write(root, f"lib/u{i}.py", f"from lib.core import shared\n\n\ndef run{i}():\n    return shared()\n")
+    conn = store.connect(root)
+    check = store.update(root, conn)
+    hubs = query.hubs(conn)
+    assert [h["name"] for h in hubs][:2] == ["shared", "h"]  # 6 calls in one file rank below 2 files
+    assert hubs[0]["files"] == 2 and hubs[1]["files"] == 0
+    text = render.fit(query.map_payload(root, conn, check, check), 1200)["text"]
+    assert "← 2 other files" in text and "← its own file only" in text
+    conn.close()
