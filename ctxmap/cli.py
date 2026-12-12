@@ -63,11 +63,11 @@ def _map_text(root: str, budget: int, full: bool = False, source: str = "cli") -
 
 
 def _focus_text(root: str, target: str, budget: int, max_callers: int, max_callees: int,
-                full: bool = False, source: str = "cli") -> dict:
+                full: bool = False, source: str = "cli", show_hidden: bool = False) -> dict:
     t0 = time.perf_counter()
     root_path, conn, check = _open(root, full)
     payload = query.focus_payload(root_path, conn, target, check, max_callers=max_callers,
-                                  max_callees=max_callees, budget=budget)
+                                  max_callees=max_callees, budget=budget, show_hidden=show_hidden)
     out = render.fit(payload, budget)
     out["check"] = check
     out["target"] = payload.get("target")
@@ -88,7 +88,8 @@ def cmd_map(args) -> int:
 
 
 def cmd_focus(args) -> int:
-    res = _focus_text(args.root, args.target, args.budget, args.max_callers, args.max_callees, args.full)
+    res = _focus_text(args.root, args.target, args.budget, args.max_callers, args.max_callees, args.full,
+                      show_hidden=args.show_hidden)
     if args.json:
         print(json.dumps(res, ensure_ascii=False, indent=2))
     else:
@@ -330,6 +331,7 @@ def build_parser() -> argparse.ArgumentParser:
     f.add_argument("--budget", type=int, default=1800, help="token budget (default 1800)")
     f.add_argument("--max-callers", type=int, default=6)
     f.add_argument("--max-callees", type=int, default=6)
+    f.add_argument("--show-hidden", action="store_true", help="list unverified name-only caller candidates separately")
     f.set_defaults(func=cmd_focus)
 
     i = sub.add_parser("index", parents=[common], help="refresh the index and print stats")

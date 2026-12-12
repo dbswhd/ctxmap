@@ -132,6 +132,17 @@ def _import_related(conn: sqlite3.Connection, caller_file: str, target_file: str
     tq = langs.module_qual(target_file)
     tl = tq.rsplit(".", 1)[-1]
     for d in _imports(conn).get(caller_file, ()):
+        if d.startswith(".") and caller_file.endswith((".py", ".pyi")):
+            # Relative imports carry a package identity. A leaf-name match here
+            # would also admit other/query.py for "from . import query".
+            if not d.strip("."):
+                continue
+            path = langs._resolve_py_module(d, caller_file)
+            if path:
+                module = path.replace("/", ".").replace("-", "_")
+                if tq == module or tq.startswith(module + "."):
+                    return True
+                continue
         if d == tq or d.rsplit(".", 1)[-1] == tl or tq.startswith(d + ".") or d.startswith(tq + "."):
             return True
     return False
@@ -677,25 +688,28 @@ def _callers(conn: sqlite3.Connection, name: str, skip_id: int | None, exclude_t
     defs = [_row(r) for r in conn.execute(
         "SELECT * FROM symbols WHERE name=? AND kind<>'module' ORDER BY file, start_line, id", (name,),
     )] if method else []
-    out, seen, dropped = [], set(), set()
+    out, seen, dropped = [], set(), {}
     for r in explicit + rows:
         if r["id"] in seen:
             continue
         if exclude_tests and _is_test_file(r["file"]):
             continue
         if strict and prefer_file and not r.get("import_alias") and not _import_related(conn, r["file"], prefer_file):
-            dropped.add(r["id"])
+            dropped.setdefault(r["id"], r)
             continue
         if method and not r.get("import_alias"):
             resolved = langs.pick_definition(defs, r["file"], r["qualname"], member=bool(r.get("member")),
                                              owner=r.get("owner") or "")
             if resolved is None or resolved["id"] != target["id"]:
-                dropped.add(r["id"])
+                dropped.setdefault(r["id"], r)
                 continue
         seen.add(r["id"])
         out.append(r)
     if stats is not None:
-        stats["name_only"] = stats.get("name_only", 0) + len(dropped - seen)
+        rejected = [row for key, row in dropped.items() if key not in seen]
+        stats["name_only"] = stats.get("name_only", 0) + len(rejected)
+        if "candidates" in stats:
+            stats["candidates"].extend(rejected)
     if prefer_file:
         want = langs.detect_lang(prefer_file)
         out.sort(key=lambda r: (not r.get("import_alias"), langs.detect_lang(r["file"]) != want,
@@ -887,6 +901,7 @@ def focus_payload(
     max_callees: int = 6,
     max_tests: int = 4,
     budget: int | None = None,
+    show_hidden: bool = False,
 ) -> dict:
     root = Path(root).resolve()
     kind, obj, candidates = resolve(conn, target)
@@ -962,7 +977,7 @@ def focus_payload(
                 f"## Source · {len(lines)} lines, 3 core symbols packed (whole file not sent)\n" + "\n".join(blocks),
             ))
 
-        stats: dict = {}
+        stats: dict = {"candidates": []} if show_hidden else {}
         callers: list[dict] = []
         for s in syms:
             for c in _callers(conn, s["name"], s["id"], prefer_file=rel, strict=True, stats=stats):
@@ -979,7 +994,7 @@ def focus_payload(
             tests.extend(tests_for(conn, s, limit=2, max_distance=2))
         sections.extend(
             _neighbour_sections(conn, root, callers, callees, max_callers, max_callees, prefer_file=rel,
-                                name_only=stats.get("name_only", 0))
+                                name_only=stats.get("name_only", 0), hidden=stats.get("candidates"))
         )
         tests = _dedupe(tests)
         if tests:
@@ -1004,15 +1019,27 @@ def focus_payload(
         sections.append(("source", f"## Source\n```{lang}\n{body}\n```"))
         meta.update({"symbol": sym, "lines": len(lines)})
 
-        stats: dict = {}
+        stats: dict = {"candidates": []} if show_hidden else {}
         callers = _callers(conn, sym["name"], sym["id"], prefer_file=rel, strict=True, stats=stats)
         callees = _callees(conn, sym["id"])
         sections.extend(_neighbour_sections(
             conn, root, callers, callees, max_callers, max_callees, prefer_file=rel,
-            name_only=stats.get("name_only", 0)))
+            name_only=stats.get("name_only", 0), hidden=stats.get("candidates")))
         tests = tests_for(conn, sym, limit=max_tests)
         if tests:
             sections.append(("tests", _tests_section(root, tests)))
+        # Keep locations available even when complete snippets would crowd out the source.
+        compact = {}
+        if callers or stats.get("name_only"):
+            heading = next(text.splitlines()[0] for name, text in sections if name == "callers")
+            compact["callers"] = "\n".join([heading + " · locations"] + [
+                f"### {c['qualname']}  {c['file']}:{c['call_line']}" for c in callers[:max_callers]
+            ])
+        if tests:
+            compact["tests"] = "\n".join([f"## Tests ({len(tests)}) · locations"] + [
+                f"### {t['qualname']}  {t['file']}:{t['start_line']}" for t in tests
+            ])
+        meta["compact"] = compact
         log = gitx.file_log(root, rel, 3)
         if log:
             sections.append(("history", "## Recent changes\n" + "\n".join(
@@ -1048,9 +1075,12 @@ def _dedupe(rows: list[dict]) -> list[dict]:
 
 
 def _neighbour_sections(conn, root, callers, callees, max_callers, max_callees, prefer_file: str,
-                        name_only: int = 0) -> list[tuple[str, str]]:
+                        name_only: int = 0, hidden: list[dict] | None = None) -> list[tuple[str, str]]:
     """Depth-1 neighbours: caller call-sites as code, callees as signature and place."""
     out: list[tuple[str, str]] = []
+    hint = f" · +{name_only} name-only matches" if name_only else ""
+    if name_only and not hidden:
+        hint += " hidden"
     if callers:
         blocks = []
         unique_callers = _dedupe(callers)
@@ -1063,7 +1093,6 @@ def _neighbour_sections(conn, root, callers, callees, max_callers, max_callees, 
                 tag += " [import alias]"
             blocks.append(f"### {c['qualname']}  {c['file']}:{c['call_line']} (call site){tag}\n```\n{snip}\n```")
         total = len(unique_callers)
-        hint = f" · +{name_only} name-only matches hidden" if name_only else ""
         mixed = {bool(c.get("import_alias")) for c in shown_callers} == {False, True}
         heading = f"## Callers ({total}{hint})"
         if mixed:
@@ -1073,7 +1102,13 @@ def _neighbour_sections(conn, root, callers, callees, max_callers, max_callees, 
             text += f"\n  … {total - len(blocks)} more callers (raise --max-callers)"
         out.append(("callers", text))
     elif name_only:  # every caller was a same-named call elsewhere: say so instead of no section
-        out.append(("callers", f"## Callers (0 · +{name_only} name-only matches hidden)"))
+        out.append(("callers", f"## Callers (0{hint})"))
+    if hidden:
+        rows = _dedupe(hidden)
+        places = [f"- {r['qualname']}  {r['file']}:{r['call_line']} → {r['dst_name']}"
+                  for r in rows[:max_callers]]
+        out.append(("candidates", f"## Name-only candidates ({len(places)}/{len(rows)}, unverified)\n"
+                    + "\n".join(places)))
 
     if callees:
         same, near, far, missing = [], [], [], []

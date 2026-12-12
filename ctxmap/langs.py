@@ -39,7 +39,7 @@ def detect_lang(path: str) -> str | None:
 
 
 # Bump when extraction rules change: `store.update` rebuilds an index made by another version.
-EXTRACTOR = 11
+EXTRACTOR = 12
 
 
 def family(path: str) -> str:
@@ -331,12 +331,12 @@ def _py_import_targets(node, source: bytes) -> list[str]:
         return out
     mod = node.child_by_field_name("module_name")
     if mod is not None:
-        out.append(_text(mod, source))
-    for ch in node.children:
-        if ch.type == "relative_import":
-            txt = _text(ch, source).lstrip(".")
-            if txt:
-                out.append(txt)
+        module = _text(mod, source)
+        out.append(module)  # first entry is the base for re-exports
+        if not module.strip("."):  # from .. import query, store as db
+            for child in node.children_by_field_name("name"):
+                imported = child.child_by_field_name("name") or child
+                out.append(module + _text(imported, source))
     return out
 
 

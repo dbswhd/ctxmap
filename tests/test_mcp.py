@@ -202,3 +202,23 @@ def test_focus_tiny_budget_still_keeps_source(repo_ctx):
     res = render.fit(query.focus_payload(repo, conn, "execute", store.update(repo, conn)), 60)
     assert "def execute" in res["text"]
     assert res["tokens"] <= 90
+
+
+def test_hidden_candidates_are_opt_in_and_separate(repo_ctx, capsys):
+    from ctxmap import cli
+
+    root, _, _ = repo_ctx
+    args = ["focus", "execute", "--root", str(root)]
+    cli.main(args)
+    assert "other  app/unrelated.py:" not in capsys.readouterr().out
+    cli.main(args + ["--show-hidden"])
+    expanded = capsys.readouterr().out
+    result = mcp_server._handle({
+        "jsonrpc": "2.0", "id": 8, "method": "tools/call",
+        "params": {"name": "ctxmap_focus", "arguments": {
+            "target": "execute", "root": str(root), "show_hidden": True}},
+    })
+    for text in (expanded, result["result"]["content"][0]["text"]):
+        callers, candidates = text.split("## Name-only candidates")
+        assert "run_query" in callers and "other  app/unrelated.py" not in callers
+        assert "unverified" in candidates and "other  app/unrelated.py:" in candidates

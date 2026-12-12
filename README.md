@@ -22,7 +22,7 @@ An agent asked "where is `focus_payload` built, and what calls it?" does roughly
 3. Reads a fourth because one caller's neighbour turned out to matter.
 4. By then most of the context is spent on imports, docstrings and code that has nothing to do with the question.
 
-`ctxmap focus focus_payload` answers it in one call: the function body, its callers as call sites rather than whole files, its tests as test bodies, and a note that the downstream list is name-level and may be incomplete. The same repository, the same question: 5 tool calls and 17,136 tokens against 1 call and 1,896 tokens (measured below).
+`ctxmap focus focus_payload` finds the source, callers and tests in one request. For long functions it can keep caller and test locations in place of snippets. If the pack says `trimmed:`, try `ctxmap focus focus_payload --budget 3600` for more detail.
 
 ## What it does
 
@@ -85,6 +85,7 @@ When a multi-file trace leads to a text file without a symbol pack, `ctxmap focu
 | `--root` | repository root (default `.`) |
 | `--budget` | token budget: 1,200 for `map`, 1,800 for `focus` and `find` |
 | `--max-callers` / `--max-callees` | how many neighbours come as snippets (default 6) |
+| `--show-hidden` | list unverified name-only caller candidates separately in `focus` (MCP `show_hidden: true`, off by default) |
 | `--max-symbols` | how many matching symbols `find` expands (default 3) |
 | `--backend` | `find` search backend: `auto` / `rg` / `git` / `python` |
 | `-i` | `find` case-insensitive even when the pattern has capitals |
@@ -259,7 +260,7 @@ root /tmp/ctxmap-demo/tiny-service · HEAD ebf8121 feat: report formatting
 [tokens ~792 / 1,800 · tiktoken:cl100k_base]
 ````
 
-Three things to notice in the second output. Callers arrive as the call site, not the whole file. Tests are one hop from the symbol (`1-hop`) and then through one calling function (`3-hop`). The last line always states the token count against the budget, and when the pack was cut short it says which sections were dropped — trimming is never silent.
+Callers include the call site. Tests can reach the symbol directly or through other callers. A `locations` label means only names and locations fit. Tiny budgets may leave only `trimmed: …` or `…`. JSON keeps the full list in `trimmed`.
 
 ## Measured
 
@@ -274,6 +275,10 @@ Run on this repository on 2026-12-11 (29 files, 330 symbols, 2,812 edges). Repro
 | `focus update` | 1,637 tok vs 37,336 tok in 15 files (95.6% less) |
 | `focus fit` | 1,487 tok vs 26,543 tok in 12 files (94.4% less) |
 | `map` | 578 tok for the whole repository |
+
+The historical comparison above counts the definition file and every file with a same-name call or test edge, including hidden candidates. The percentages describe savings against reading those files in full.
+
+Run `.venv/bin/python bench.py --quality` for the [retrieval benchmark](docs/benchmark.md). Three fixed tasks compare `focus` with `rg` plus local line reads on caller precision and recall, test recall, exact answers, output tokens including follow-ups, and p95 latency. A separate edit score runs a scripted keyword-only migration at retrieved sites and checks the fixture tests.
 
 Same repository, same questions, shell route against ctxmap:
 
@@ -340,7 +345,7 @@ Calls into the standard library make no edge: a call on a name a standard-librar
 - **Swift is coarser.** Files of one target see each other without an import, so the import check that drops same-named calls elsewhere cannot help: the whole repository counts as one module. SwiftUI modifiers, Foundation / collection methods and framework receivers (`context.fetch`, `FileManager…`) are not recorded; `Type.method()` picks that type's method; any other `x.method()` reaches a method only when one class defines it. An `extension` adds its members to the type it extends. A Xcode index (SourceKit) would resolve receivers exactly, at the cost of a build.
 - **Untracked files split.** New files are indexed immediately, but `find --backend git` searches only tracked files; `rg` and `python` backends include them.
 - **The index is a cache, not a database.** Speed was chosen over durability; a damaged index is rebuilt, and `usage.jsonl` is kept separately so history survives a rebuild.
-- **A tight budget drops sections.** Callers can disappear from a file focus when the outline and the main bodies do not fit. The footer always names what was dropped.
+- **A tight budget drops sections.** A symbol pack can keep caller and test locations while trimming source. A file pack can still lose callers. Check the JSON `trimmed` list for details.
 - **`find` needs a regular expression.** Smart-case applies; patterns without metacharacters pass through, and `&`, `(` and friends must be escaped.
 - **Utility filter is name-based too.** A real domain function that lives in `config.py`, or a method named `get` or `request`, can lose its body in a downstream list; the definition line stays and the slot goes to the next candidate.
 
