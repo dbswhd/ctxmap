@@ -856,6 +856,9 @@ def auto_note(root: str | os.PathLike, transcript: str = "", data: dict | None =
     goal = goal or _goal_from_lines(lines)
     done = done or _last_assistant_from_lines(lines)
     touched = _touched(root, old.get("commit") or _meta(root).get("handoff_commit", ""))
+    if not touched and old["sections"].get("goal", "").strip() not in ("", PLACEHOLDER):
+        # A session that changed nothing ("안녕" and out) must not overwrite the goal it inherited.
+        goal = done = ""
 
     sections: dict[str, str] = {}
     for key, _, _ in SECTIONS:

@@ -313,6 +313,20 @@ def test_auto_preserves_read_only_sections(root):
     assert "force push 금지" in text and "노트는 파일로 둔다" in text
 
 
+def test_auto_keeps_the_goal_when_the_session_changed_nothing(root):
+    handoff.write_note(root, "## 목표\n인덱스 복구\n\n## 지금까지\n원인 찾음\n")
+    hello = _log(root.parent, [
+        {"type": "user", "message": {"role": "user", "content": "안녕"}},
+        {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "안녕하세요!"}]}},
+    ])
+    res = handoff.write_auto(root, hello, None, save=False)
+    assert res["sections"]["goal"] == "인덱스 복구"
+    assert res["sections"]["done"] == "원인 찾음"
+    _write(root, "app/core.py", "x = 1\n")  # once work happens, the goal moves again
+    res = handoff.write_auto(root, hello, None, save=False)
+    assert res["sections"]["goal"] == "안녕"
+
+
 # --------------------------------------------------------------------------- #
 # --brief (what a SessionStart hook injects)
 # --------------------------------------------------------------------------- #
