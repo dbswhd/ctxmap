@@ -16,21 +16,15 @@ Three readers share one note:
   * `ctxmap handoff` - a fresh session asks what moved since the note was written
     (committed *and* uncommitted changes) and whether the "next step" it names is
     still open or already in the tree.
-  * `ctxmap handoff --auto --transcript <jsonl>` - the mechanical fill: the last real
-    user message, the files git says changed, the baseline.  Judgment sections get a
-    placeholder, never invented prose.
+  * `ctxmap handoff --set` / MCP `handoff_write` - the agent writes it before it stops.
+    Nothing writes it for the agent: a hook cannot know the goal, and scraping the
+    transcript put "안녕" there.
   * `ctxmap handoff --brief` / `ctxmap hook session-start` - the same pack squeezed
     into a few lines and about 100 tokens, which is what a SessionStart hook can
     afford to inject.
 
-Nothing here may break a query or a hook: no note, no git, no transcript, a rewritten
-baseline commit, a broken JSON line or a garbled payload all end in one short line
-(or silence) rather than an exception.
-
-`hook stop` also answers a question the note does not: when the session's context is
-already past `CTXMAP_CONTEXT_WARN` (150k by default), one line says so and points at
-`/clear` and this note — shown through Claude Code's `systemMessage`, which reaches
-the person without blocking the stop.
+Nothing here may break a query or a hook: no note, no git or a rewritten baseline
+commit all end in one short line (or silence) rather than an exception.
 """
 from __future__ import annotations
 
@@ -38,24 +32,17 @@ import hashlib
 import json
 import os
 import re
-import select
 import sqlite3
-import sys
 import tempfile
 from datetime import datetime
 from pathlib import Path
 
-from . import gitx, store, usage
+from . import gitx, store
 
 NOTE = "docs/HANDOFF.md"
-PLACEHOLDER = "_(자동 — 이어받는 세션이 채움)_"
+PLACEHOLDER = "_(자동 — 이어받는 세션이 채움)_"  # left in notes the removed --auto wrote; read as empty
 _SKIP_PREFIXES = (".ctxmap/",)
 BRIEF_CHARS = 320  # ~120 tokens without importing a tokenizer; this runs in a hook
-
-# `--auto` owns these four and may overwrite them every turn.  `다음 한 수`, `정한 것`
-# and `금지` are read-only for it (Serena's read_only_memory_patterns): a rule the last
-# session wrote must not be erased by a hook that had nothing to say about it.
-AUTO_SECTIONS = ("goal", "done", "files", "open")
 
 # (key, heading `--set` writes, headings accepted when reading)
 SECTIONS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
@@ -74,10 +61,6 @@ _AT_RX = re.compile(r"at:\s*(\S+)")
 _COMMIT_RX = re.compile(r"commit:\s*([0-9a-fA-F]{7,40})")
 _TOKEN_RX = re.compile(r"[A-Za-z_][A-Za-z0-9_./-]*")  # ASCII only: Korean particles stay out
 _LINE_RX = re.compile(r"^\s*(?:[-*+]\s*)?`?([^`\s]+)`?\s*$")
-_REMINDER_RX = re.compile(r"<system-reminder>.*?</system-reminder>", re.S | re.I)
-_TAG_RX = re.compile(
-    r"</?(?:command-name|command-message|command-args|local-command-[a-z-]+|user-prompt-submit-hook)>", re.I
-)
 
 
 # --------------------------------------------------------------------------- #
@@ -90,7 +73,7 @@ def _canon(heading: str) -> str:
 
 def parse_note(text: str) -> dict:
     """A note -> {sections, extra, commit, at}. Unknown headings are kept in `extra`
-    so a hand-written section survives the next `--set`/`--auto`."""
+    so a hand-written section survives the next `--set`."""
     out: dict = {"sections": {}, "extra": [], "commit": "", "at": ""}
     if not text:
         return out
@@ -614,7 +597,7 @@ def check_line(res: dict) -> str:
 
 
 # --------------------------------------------------------------------------- #
-# writing: --set (a session writes its own note) and --auto (a hook fills it)
+# writing: --set / handoff_write (a session writes its own note)
 # --------------------------------------------------------------------------- #
 def _commit_and_time(root: Path) -> tuple[str, str]:
     return gitx._run(root, "rev-parse", "--short", "HEAD"), _now()
@@ -682,385 +665,3 @@ def write_note(root: str | os.PathLike, body: str | None = None) -> dict:
         }
     )
     return res
-
-
-# --------------------------------------------------------------------------- #
-# --auto: what a transcript or an agent payload can fill mechanically
-# --------------------------------------------------------------------------- #
-def clean_text(text: str) -> str:
-    """Tool noise and hook reminders out, one line left."""
-    if not text:
-        return ""
-    text = _REMINDER_RX.sub(" ", text)
-    text = _TAG_RX.sub(" ", text)
-    text = " ".join(text.split())
-    if text.startswith("<") or text.startswith("Caveat:"):
-        return ""
-    return text
-
-
-def _cut(text: str, n: int) -> str:
-    text = " ".join((text or "").split())
-    return text if len(text) <= n else text[: n - 1].rstrip() + "…"
-
-
-def _entry_text(entry: dict) -> str:
-    """Message text of one transcript/payload entry; a tool result yields nothing."""
-    message = entry.get("message")
-    content = message.get("content") if isinstance(message, dict) else None
-    if content is None:
-        content = entry.get("content") or entry.get("text")
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        return "\n".join(
-            block["text"]
-            for block in content
-            if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str)
-        )
-    return ""
-
-
-def _json_line(line: str) -> dict:
-    line = line.strip()
-    if not line.startswith("{"):
-        return {}
-    try:
-        entry = json.loads(line)
-    except ValueError:
-        return {}
-    return entry if isinstance(entry, dict) else {}
-
-
-def tail_lines(path: str | os.PathLike, n: int = 400) -> list[str]:
-    """The last `n` lines of a log that can be hundreds of megabytes: read backwards
-    in doubling chunks and never parse the whole file."""
-    try:
-        with open(path, "rb") as fh:
-            fh.seek(0, os.SEEK_END)
-            left = fh.tell()
-            block = 64 * 1024
-            data = b""
-            while left > 0 and data.count(b"\n") <= n:
-                step = min(block, left)
-                left -= step
-                fh.seek(left)
-                data = fh.read(step) + data
-                block *= 2
-    except OSError:
-        return []
-    lines = data.decode("utf-8", "replace").splitlines()
-    return lines[-n:] if len(lines) > n else lines
-
-
-def _goal_from_lines(lines: list[str]) -> str:
-    for line in reversed(lines):
-        entry = _json_line(line)
-        if entry.get("type") != "user" or entry.get("isMeta"):
-            continue
-        text = clean_text(_entry_text(entry))
-        if text:
-            return _cut(text, 200)
-    return ""
-
-
-def _last_assistant_from_lines(lines: list[str]) -> str:
-    for line in reversed(lines):
-        entry = _json_line(line)
-        if entry.get("type") != "assistant":
-            continue
-        text = clean_text(_entry_text(entry))
-        if text:
-            return _cut(text, 300)
-    return ""
-
-
-def _from_payload(data: dict) -> tuple[str, str]:
-    """Codex hands `input-messages` and `last-assistant-message` over already: no log
-    reading needed.  Anything missing just stays empty."""
-    if not isinstance(data, dict):
-        return "", ""
-    raw = data.get("input-messages") or data.get("input_messages") or data.get("inputMessages")
-    if isinstance(raw, str):
-        raw = [raw]
-    goal = ""
-    if isinstance(raw, list):
-        for item in reversed(raw):
-            text = item if isinstance(item, str) else _entry_text({"message": item} if isinstance(item, dict) else {})
-            text = clean_text(text)
-            if text:
-                goal = _cut(text, 200)
-                break
-    if not goal:  # Antigravity hands the last prompt over on its own
-        for key in ("lastUserInput", "last_user_input", "lastUserMessage", "prompt"):
-            value = data.get(key)
-            text = clean_text(value if isinstance(value, str) else "")
-            if text:
-                goal = _cut(text, 200)
-                break
-    done = data.get("last-assistant-message") or data.get("last_assistant_message") or data.get("lastAssistantMessage")
-    return goal, _cut(clean_text(done if isinstance(done, str) else ""), 300)
-
-
-_TRANSCRIPT_KEYS = ("transcript_path", "transcriptPath", "transcript", "session_file", "sessionFile")
-
-
-def transcript_of(data: dict) -> str:
-    """A hook payload that points at its own session log: Claude `transcript_path`,
-    Antigravity `transcriptPath`.  Nothing to search for when it is given."""
-    if not isinstance(data, dict):
-        return ""
-    for key in _TRANSCRIPT_KEYS:
-        value = data.get(key)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-    return ""
-
-
-def guess_transcript(root: Path) -> str:
-    """Last resort when neither the flag nor the payload names a log: Claude Code
-    keeps `~/.claude/projects/<path-with-dashes>/<session>.jsonl`, newest wins."""
-    try:
-        base = Path.home() / ".claude" / "projects"
-        if not base.is_dir():
-            return ""
-        tag = str(root).replace(os.sep, "-").replace("/", "-")
-        best, newest = "", 0.0
-        for folder in base.iterdir():
-            if not folder.is_dir() or folder.name not in (tag, tag.lstrip("-")):
-                continue
-            for log in folder.glob("*.jsonl"):
-                mtime = log.stat().st_mtime
-                if mtime > newest:
-                    best, newest = str(log), mtime
-        return best
-    except OSError:
-        return ""
-
-
-def auto_note(root: str | os.PathLike, transcript: str = "", data: dict | None = None) -> dict:
-    """Build the note a pause wants: mechanical fields filled, judgment fields left as
-    a marker (or as the previous writer's words, which are better than a marker)."""
-    root = Path(root).resolve()
-    data = data if isinstance(data, dict) else {}
-    try:
-        old_text = (root / NOTE).read_text(encoding="utf-8")
-    except OSError:
-        old_text = ""
-    old = parse_note(old_text) if old_text else {"sections": {}, "extra": []}
-    path = transcript or transcript_of(data)
-    if not path:
-        path = guess_transcript(root)
-    lines = tail_lines(path, 400) if path else []
-    goal, done = _from_payload(data)
-    goal = goal or _goal_from_lines(lines)
-    done = done or _last_assistant_from_lines(lines)
-    touched = _touched(root, old.get("commit") or _meta(root).get("handoff_commit", ""))
-
-    sections: dict[str, str] = {}
-    for key, _, _ in SECTIONS:
-        fresh = {"goal": goal, "done": done, "files": "\n".join(touched)}.get(key, "")
-        kept = (old["sections"].get(key) or "").strip("\n")
-        if key == "files":  # a path list, so never a prose marker
-            sections[key] = fresh or kept
-        elif key in AUTO_SECTIONS:
-            sections[key] = fresh or kept or PLACEHOLDER
-        else:  # read-only for --auto: 다음 한 수 / 정한 것 / 금지
-            sections[key] = kept or PLACEHOLDER
-    return {
-        "sections": sections,
-        "extra": list(old.get("extra") or []),
-        "goal": goal,
-        "done": done,
-        "transcript": path,
-        "files": touched,
-    }
-
-
-def write_auto(root: str | os.PathLike, transcript: str = "", data: dict | None = None,
-               save: bool = True) -> dict:
-    """Build the note and, unless the words are identical to the last one written,
-    save it.  Codex calls its notify hook every turn: without the hash check the note
-    would be rewritten (a new timestamp, a git diff) dozens of times a day."""
-    root = Path(root).resolve()
-    built = auto_note(root, transcript, data)
-    body_hash = _body_hash(built["sections"], built["extra"])
-    commit, at = _commit_and_time(root)
-    res = {
-        "note": NOTE,
-        "baseline": commit,
-        "at": at,
-        "sections": built["sections"],
-        "filled": built["files"],
-        "goal": built["goal"],
-        "done": built["done"],
-        "transcript": built["transcript"],
-        "text": render_note(built["sections"], built["extra"], commit, at),
-        "written": False,
-        "unchanged": False,
-    }
-    if not save:
-        return res
-    if _meta(root).get("handoff_hash") == body_hash:
-        res.update({"unchanged": True, "text": ""})
-        return res
-    res.update(_save(root, res["text"], commit, at, body_hash))
-    res["text"] = ""
-    return res
-
-
-# --------------------------------------------------------------------------- #
-# ctxmap hook: one entry point for Claude Code, Codex and Antigravity
-# --------------------------------------------------------------------------- #
-def _read_stdin() -> str:
-    """The JSON a hook pipes in; empty when there is no stdin at all."""
-    try:
-        if sys.stdin is None or sys.stdin.isatty():
-            return ""
-        try:  # a hook must never hang waiting for a payload that is not coming
-            ready, _, _ = select.select([sys.stdin], [], [], 3.0)
-            if not ready:
-                return ""
-        except (OSError, ValueError, TypeError):
-            pass
-        return sys.stdin.read()
-    except (OSError, ValueError, AttributeError):
-        return ""
-
-
-def stdin_payload() -> dict:
-    raw = _read_stdin().strip()
-    if not raw:
-        return {}
-    try:
-        data = json.loads(raw)
-    except ValueError:
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
-def argv_payload(rest: list[str] | None) -> dict:
-    """Codex appends the event JSON as the last argv item and closes stdin."""
-    for raw in reversed(rest or []):
-        text = (raw or "").strip()
-        if not text.startswith("{"):
-            continue
-        try:
-            data = json.loads(text)
-        except ValueError:
-            continue
-        if isinstance(data, dict):
-            return data
-    return {}
-
-
-def _root_from(data: dict, fallback: str = "") -> Path:
-    """The agent's cwd from the payload, pulled up to the repository root so the note
-    lands at the top of the repo no matter which subdirectory the agent was in."""
-    base = Path(os.path.expanduser(fallback or ".")).resolve()
-    raw = ""
-    if isinstance(data, dict):
-        for key in ("cwd", "workspace", "project_dir", "projectDir", "root"):
-            value = data.get(key)
-            if isinstance(value, str) and value.strip():
-                raw = value.strip()
-                break
-    cand = Path(os.path.expanduser(raw)) if raw else base
-    if raw and not cand.is_absolute():
-        cand = base / cand
-    top = gitx._run(cand, "rev-parse", "--show-toplevel")
-    return Path(top) if top else cand
-
-
-def _is_precompact(data: dict) -> bool:
-    """Was this `hook stop` call actually `PreCompact`?  Then the cut is already under
-    way, and "open a new session" would arrive in the middle of it."""
-    name = data.get("hook_event_name") or data.get("hookEventName") or ""
-    return str(name).strip().lower() == "precompact"
-
-
-def _k(tokens: int) -> str:
-    """150_000 -> `150k`, 164_200 -> `164k`, 1_200_000 -> `1.2M`."""
-    if tokens >= 1_000_000:
-        return f"{tokens / 1_000_000:.1f}M".replace(".0M", "M")
-    if tokens >= 1_000:
-        return f"{round(tokens / 1_000)}k"
-    return str(tokens)
-
-
-def context_alert(agent: str, data: dict, root: Path) -> str:
-    """One line when this session's context is already past `CTXMAP_CONTEXT_WARN`.
-
-    The number is what the newest main-chain request sent back to the model (see
-    `usage.latest_context`); a subagent's turns do not count, they only share the
-    window.  Nothing measurable - no transcript path, a log that ends in garbage, a
-    payload with no usage - means silence, never an error: this runs inside a hook.
-
-    Only Claude Code gets a line, because only it has an output that reaches the
-    person without keeping the turn alive (see `_hook_print`).  Antigravity's `Stop`
-    reply is `decision`/`reason` and nothing else, where the message the person can
-    see comes with `"continue"` - a hook that keeps the agent working every turn.
-    """
-    if agent != "claude" or _is_precompact(data):
-        return ""
-    limit = usage.warn_limit()
-    if limit <= 0:
-        return ""
-    path = transcript_of(data) or guess_transcript(root)
-    if not path:
-        return ""
-    tokens = usage.latest_context(tail_lines(path, 200))
-    if tokens < limit:
-        return ""
-    return (
-        f"ctxmap: context {_k(tokens)} (>{_k(limit)}) — "
-        f"/clear로 새 세션을 열면 {NOTE}에서 이어집니다"
-    )
-
-
-def _hook_print(agent: str, event: str, text: str, alert: str = "") -> None:
-    """Each agent reads a different thing: Antigravity only parses JSON on stdout and
-    treats a missing `{}` on Stop as a failure; Claude takes plain text into the
-    session; Codex ignores stdout entirely, so it gets none.
-
-    The context line is a warning, not a decision, and Claude Code's `systemMessage`
-    is the output that does both: shown to the person, turn still ends.  A `decision`
-    or `hookSpecificOutput.additionalContext` would send Claude back to work instead,
-    and plain stdout or stderr of an exit-0 hook reaches nobody ("Claude never sees
-    stderr from a hook that exits 0").  The two universal fields beside it are the
-    documented defaults, written out because a bare `{"systemMessage": …}` from a Stop
-    hook has been reported to flash and disappear before it can be read
-    (anthropics/claude-code#50542), while the full shape persists.
-    """
-    if agent == "antigravity":
-        if event == "session-start":
-            steps = [{"systemMessage": {"systemMessage": text}}] if text.strip() else []
-            print(json.dumps({"injectSteps": steps}, ensure_ascii=False))
-        else:
-            print("{}")  # never {"decision": "continue"}: that loops the agent
-    elif agent == "claude":
-        if event == "session-start" and text:
-            print(text, end="")
-        elif alert:
-            print(json.dumps({"continue": True, "suppressOutput": False, "systemMessage": alert},
-                             ensure_ascii=False))
-
-
-def hook(event: str, agent: str = "claude", rest: list[str] | None = None, root: str = "") -> int:
-    """`ctxmap hook session-start|stop`. Always exit 0: a hook that fails breaks the
-    agent's session."""
-    try:
-        data = argv_payload(rest) if agent == "codex" else (stdin_payload() or argv_payload(rest))
-        where = _root_from(data, root)
-        usage.note_session(where, agent, data)
-        wrote = ""
-        alert = ""
-        if event == "session-start":
-            wrote = brief(payload(where))
-        elif not (agent == "antigravity" and data.get("fullyIdle") is False):
-            write_auto(where, transcript_of(data), data, save=True)
-            alert = context_alert(agent, data, where)
-        _hook_print(agent, event, wrote, alert)
-    except Exception:  # noqa: BLE001 - a hook never fails, never traces back
-        pass
-    return 0

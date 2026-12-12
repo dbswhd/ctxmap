@@ -1,4 +1,5 @@
-"""`ctxmap hook install` / `uninstall`: putting the hook into three agents' configs.
+"""`ctxmap hook install` / `uninstall`: the SessionStart hook in Claude and Antigravity,
+and the Stop / PreCompact / Codex `notify` entries older versions wrote taken back out.
 
 Every test writes under `tmp_path` - no test may reach the real home directory - and the
 point of each case is the same: a user's settings file comes back exactly as it was.  A
@@ -8,7 +9,6 @@ parse is reported instead of replaced.
 """
 import json
 import sys
-import tomllib
 
 from ctxmap import cli, hooks
 
@@ -18,6 +18,7 @@ STOP_CLAUDE = "/opt/bin/ctxmap hook stop --agent claude"
 STOP_CODEX = ["/opt/bin/ctxmap", "hook", "stop", "--agent", "codex"]
 START_ANTI = "/opt/bin/ctxmap hook session-start --agent antigravity"
 STOP_ANTI = "/opt/bin/ctxmap hook stop --agent antigravity"
+CODEX_OLD = 'notify = ["/opt/bin/ctxmap", "hook", "stop", "--agent", "codex"]\n'
 
 
 def _home(tmp_path):
@@ -62,8 +63,7 @@ def test_claude_merges_keeps_every_other_hook_and_reverses(tmp_path, capsys):
     assert doc["hooks"]["SessionStart"][0] == user_start  # the user's hook stays first
     assert doc["hooks"]["SessionStart"][1] == {"hooks": [{"type": "command", "command": START}]}
     assert len(doc["hooks"]["SessionStart"]) == 2
-    for event in ("PreCompact", "Stop"):
-        assert doc["hooks"][event] == [{"hooks": [{"type": "command", "command": STOP_CLAUDE}]}]
+    assert "Stop" not in doc["hooks"] and "PreCompact" not in doc["hooks"]
     assert len(_backups(settings)) == 1
     assert "backup" in capsys.readouterr().out
 
@@ -77,74 +77,52 @@ def test_claude_merges_keeps_every_other_hook_and_reverses(tmp_path, capsys):
     assert json.loads(settings.read_text(encoding="utf-8")) == original  # only our keys left
 
 
-def test_claude_updates_an_old_ctxmap_entry_instead_of_adding_a_second(tmp_path):
+def test_claude_install_removes_the_old_stop_and_precompact_entries(tmp_path):
     home = _home(tmp_path)
     settings = home / ".claude" / "settings.json"
-    _write_json(settings, {"hooks": {"Stop": [{"hooks": [
-        {"type": "command", "command": "/old/venv/bin/ctxmap hook stop --agent claude"},
-    ]}]}})
+    user_stop = {"hooks": [{"type": "command", "command": "say done"}]}
+    _write_json(settings, {"hooks": {
+        "Stop": [user_stop, {"hooks": [{"type": "command", "command": STOP_CLAUDE}]}],
+        "PreCompact": [{"hooks": [{"type": "command", "command": STOP_CLAUDE}]}],
+        "SessionStart": [{"hooks": [{"type": "command", "command": "/old/venv/bin/ctxmap hook session-start"}]}],
+    }})
 
     assert _install(home, "--agent", "claude", "--bin", CTXMAP) == 0
     doc = json.loads(settings.read_text(encoding="utf-8"))
-    assert len(doc["hooks"]["Stop"]) == 1
-    assert doc["hooks"]["Stop"][0]["hooks"][0]["command"] == STOP_CLAUDE
-
+    assert doc["hooks"]["Stop"] == [user_stop]  # the user's Stop hook stays
+    assert "PreCompact" not in doc["hooks"]
+    assert doc["hooks"]["SessionStart"] == [{"hooks": [{"type": "command", "command": START}]}]
 
 # --------------------------------------------------------------------------- #
 # Codex CLI
 # --------------------------------------------------------------------------- #
-def test_codex_adds_notify_and_uninstall_restores_the_file_byte_for_byte(tmp_path):
+def test_codex_install_and_uninstall_remove_an_old_ctxmap_notify(tmp_path):
     home = _home(tmp_path)
     cfg = home / ".codex" / "config.toml"
     original = '# my config\nmodel = "gpt-5"\n\n[profiles.fast]\nmodel = "o4-mini"\n'
     cfg.parent.mkdir(parents=True)
-    cfg.write_text(original, encoding="utf-8")
+    cfg.write_text('# my config\nmodel = "gpt-5"\n' + CODEX_OLD + '\n[profiles.fast]\nmodel = "o4-mini"\n', encoding="utf-8")
 
     assert _install(home, "--agent", "codex", "--bin", CTXMAP) == 0
-    text = cfg.read_text(encoding="utf-8")
-    data = tomllib.loads(text)
-    assert data["notify"] == STOP_CODEX
-    assert data["model"] == "gpt-5"
-    assert data["profiles"]["fast"]["model"] == "o4-mini"
-    assert "# my config" in text  # comments survive the edit
+    assert cfg.read_text(encoding="utf-8") == original
+    assert len(_backups(cfg)) == 1
 
-    assert _install(home, "--agent", "codex", "--bin", CTXMAP) == 0
-    assert cfg.read_text(encoding="utf-8") == text
-
+    assert _install(home, "--agent", "codex", "--bin", CTXMAP) == 0  # nothing left to do
     assert _uninstall(home, "--agent", "codex") == 0
     assert cfg.read_text(encoding="utf-8") == original
+    assert len(_backups(cfg)) == 1
 
 
-def test_codex_leaves_a_foreign_notify_alone_unless_forced(tmp_path, capsys):
+def test_codex_leaves_a_foreign_notify_alone(tmp_path):
     home = _home(tmp_path)
     cfg = home / ".codex" / "config.toml"
     cfg.parent.mkdir(parents=True)
     cfg.write_text('model = "gpt-5"\nnotify = ["say", "done"]\n', encoding="utf-8")
 
     assert _install(home, "--agent", "codex", "--bin", CTXMAP) == 0
-    assert 'notify = ["say", "done"]' in cfg.read_text(encoding="utf-8")
-    assert "skipped" in capsys.readouterr().out
-    assert not _backups(cfg)  # nothing was written, so there is nothing to back up
-
-    assert _install(home, "--agent", "codex", "--bin", CTXMAP, "--force") == 0
-    assert tomllib.loads(cfg.read_text(encoding="utf-8"))["notify"] == STOP_CODEX
-    assert len(_backups(cfg)) == 1
-
-
-def test_codex_replaces_a_multiline_notify_as_one_statement(tmp_path):
-    home = _home(tmp_path)
-    cfg = home / ".codex" / "config.toml"
-    cfg.parent.mkdir(parents=True)
-    cfg.write_text(
-        'notify = [\n  "terminal-notifier",\n  "-message", "done",\n]\nmodel = "gpt-5"\n\n[tui]\nx = 1\n',
-        encoding="utf-8",
-    )
-
-    assert _install(home, "--agent", "codex", "--bin", CTXMAP, "--force") == 0
-    data = tomllib.loads(cfg.read_text(encoding="utf-8"))
-    assert data["notify"] == STOP_CODEX
-    assert data["model"] == "gpt-5"
-    assert data["tui"] == {"x": 1}
+    assert _uninstall(home, "--agent", "codex") == 0
+    assert cfg.read_text(encoding="utf-8") == 'model = "gpt-5"\nnotify = ["say", "done"]\n'
+    assert not _backups(cfg)
 
 
 # --------------------------------------------------------------------------- #
@@ -155,7 +133,8 @@ def test_antigravity_writes_flat_entries_and_keeps_the_existing_ones(tmp_path):
     path = home / ".gemini" / "config" / "hooks.json"
     mine = {"type": "command", "command": "echo hi", "timeout": 3000}
     other = [{"type": "command", "command": "noop"}]
-    _write_json(path, {"SessionStart": [mine], "Other": other})
+    _write_json(path, {"SessionStart": [mine], "Other": other,
+                       "Stop": [{"type": "command", "command": STOP_ANTI, "timeout": 5000}]})
 
     assert _install(home, "--agent", "antigravity", "--bin", CTXMAP) == 0
     doc = json.loads(path.read_text(encoding="utf-8"))
@@ -163,7 +142,7 @@ def test_antigravity_writes_flat_entries_and_keeps_the_existing_ones(tmp_path):
     ours = doc["SessionStart"][1]
     assert ours == {"type": "command", "command": START_ANTI, "timeout": 5000}
     assert "hooks" not in ours and "matcher" not in ours  # flat, not Claude's nested shape
-    assert doc["Stop"] == [{"type": "command", "command": STOP_ANTI, "timeout": 5000}]
+    assert "Stop" not in doc  # the old Stop entry is taken out
     assert doc["Other"] == other
 
     assert _uninstall(home, "--agent", "antigravity") == 0
@@ -202,16 +181,16 @@ def test_agent_all_touches_only_the_tools_installed_here(tmp_path, capsys):
     assert (home / ".claude" / "settings.json").exists()
     assert not (home / ".codex").exists() and not (home / ".gemini").exists()
     out = capsys.readouterr().out
-    assert "missing" in out and ".codex" in out and ".gemini" in out
+    assert "missing" in out and ".gemini" in out and ".codex" not in out  # Codex gets no hook
 
     (home / ".gemini").mkdir()
     assert _install(home, "--bin", CTXMAP) == 0
     assert (home / ".gemini" / "config" / "hooks.json").exists()
     assert not (home / ".codex").exists()
 
-    # naming one agent creates its directory, because that one was asked for
+    # naming Codex does not create it: there is nothing to install there any more
     assert _install(home, "--agent", "codex", "--bin", CTXMAP) == 0
-    assert tomllib.loads((home / ".codex" / "config.toml").read_text(encoding="utf-8"))["notify"] == STOP_CODEX
+    assert not (home / ".codex").exists()
 
 
 def test_a_file_that_does_not_parse_is_reported_not_replaced(tmp_path, capsys):
