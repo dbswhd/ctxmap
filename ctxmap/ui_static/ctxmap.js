@@ -646,5 +646,6 @@
     load(pick);
   }
 
-  init();
+  // Safari는 defer 스크립트를 CSS보다 먼저 돌릴 수 있다: 색 변수를 읽으려면 load를 기다려야 한다
+  window.addEventListener("load", init);
 })();
