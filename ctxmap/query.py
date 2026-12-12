@@ -288,7 +288,7 @@ def entry_points(conn: sqlite3.Connection, limit: int = 6) -> list[dict]:
 
 def hubs(conn: sqlite3.Connection, limit: int = 6,
          working: set[str] | frozenset[str] = frozenset()) -> list[dict]:
-    """Most cross-file-called symbols.
+    """Most cross-file-called symbols; `files` counts caller files other than the definition's.
 
     Noise control: test callers are ignored, callers must be in the same
     language as the definition (kills `el.contains()` vs a Python `contains`),
@@ -352,8 +352,10 @@ def hubs(conn: sqlite3.Connection, limit: int = 6,
         if not files:
             continue
         specific = r["defs"] < 3 or len(r["name"]) > 7
-        scored.append({**r, "files": len(files), "specific": specific, "working": r["def_file"] in working})
+        cross = files - {r["def_file"]}  # a helper only its own file calls is not a hub of the repo
+        scored.append({**r, "files": len(cross), "specific": specific, "working": r["def_file"] in working})
     scored.sort(key=lambda r: (
+        not r["files"],  # same-file-only names last: they fill a small repo's list, never lead it
         not r["specific"],
         -(r["files"] + (WORKING_BOOST if r["working"] else 0)),
         -r["callers"],
@@ -430,7 +432,9 @@ def map_payload(root: str | Path, conn: sqlite3.Connection, counts: dict, check:
             tag = f" ({r['defs']} defs)" if r["defs"] > 1 else ""
             touched = " · editing" if r.get("working") else ""
             out.append(
-                f"  {r['name']:<26} {r['def_file']}:{r['line']}  ← {_plural(r['files'], 'file')} · {r['callers']} calls{tag}{touched}"
+                f"  {r['name']:<26} {r['def_file']}:{r['line']}"
+                f"  ← {_plural(r['files'], 'other file') if r['files'] else 'its own file only'}"
+                f" · {r['callers']} calls{tag}{touched}"
             )
         sections.append(("hubs", "## Hubs (most called, name-level)\n" + "\n".join(out)))
 
