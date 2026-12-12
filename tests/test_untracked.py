@@ -105,3 +105,19 @@ def test_untracked_file_made_edits_are_reindexed(repo):
     assert again["changed"] == 1
     assert _names(conn, "app/fresh.py") == {"second_name"}
     conn.close()
+
+
+def test_session_refreshes_untracked_and_ignore_rules(repo):
+    session = store.UpdateSession()
+    with store.connect(repo) as conn:
+        store.update(repo, conn, session=session)
+        path = write(repo, "app/new.py", "def fresh(): pass\n")
+        assert store.update(repo, conn, session=session)["added"] == 1
+        assert _names(conn, "app/new.py") == {"fresh"}
+        exclude = write(repo, ".git/info/exclude", "app/new.py\n")
+        assert store.update(repo, conn, session=session)["removed"] == 1
+        assert "app/new.py" not in _files(conn)
+        exclude.write_text("")
+        assert store.update(repo, conn, session=session)["added"] == 1
+        path.unlink()
+        assert store.update(repo, conn, session=session)["removed"] == 1

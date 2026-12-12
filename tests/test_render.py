@@ -235,3 +235,33 @@ def test_long_symbol_keeps_caller_and_test_locations(indexed):
     assert all(s["text"] in text for s in packed["section_details"] if s["kept"])
     full = render.fit(payload, 5000)
     assert not full["trimmed"] and "assert calculate(0)" in full["text"]
+
+
+def test_history_is_skipped_if_previous_sections_use_the_budget(indexed, monkeypatch):
+    repo, conn, check = indexed
+    calls = []
+    monkeypatch.setattr(query.gitx, "file_log", lambda *args: calls.append(args))
+    for target in ("parse", "app/core.py"):
+        for budget in (0, 60):
+            query.focus_payload(repo, conn, target, check, budget=budget)
+    assert calls == []
+    query.focus_payload(repo, conn, "parse", check, budget=5000)
+    assert len(calls) == 1
+
+
+def test_relations_avoids_source_and_history(indexed, monkeypatch, capsys):
+    repo, conn, check = indexed
+
+    def unexpected(*args):
+        raise AssertionError("relations must not read source or history")
+
+    monkeypatch.setattr(query, "read_lines", unexpected)
+    monkeypatch.setattr(query.gitx, "file_log", unexpected)
+    assert cli.main(["focus", "parse", "--root", str(repo), "--relations", "--json"]) == 0
+    import json
+    result = json.loads(capsys.readouterr().out)
+    assert result["budget"] == 256 and result["tokens"] <= 256
+    assert "## Source" not in result["text"] and "## Callers" in result["text"]
+    assert "## Tests" in result["text"] and "normalize" in result["text"]
+    assert cli.main(["focus", "app/core.py", "--relations", "--root", str(repo)]) == 2
+    assert "require a symbol" in capsys.readouterr().out

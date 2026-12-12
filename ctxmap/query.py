@@ -101,20 +101,19 @@ def _is_test_file(path: str) -> bool:
     return langs.is_test_path(path)
 
 
-def _imports(conn: sqlite3.Connection) -> dict[str, set[str]]:
-    """File -> imported module names for the current index read."""
+def _imports(conn: sqlite3.Connection, caller_file: str) -> set[str]:
+    """Use the file and source indexes instead of loading every import in the repository."""
     cache = _request_cache.get()
-    key = ("imports", conn)
+    key = ("imports", conn, caller_file)
     if cache is not None and key in cache:
         return cache[key]
-    idx: dict[str, set[str]] = {}
-    for f, dst in conn.execute(
-        "SELECT s.file, e.dst_name FROM edges e JOIN symbols s ON s.id=e.src_id WHERE e.kind='imports'"
-    ):
-        idx.setdefault(f, set()).add(dst)
+    modules = {r[0] for r in conn.execute(
+        "SELECT e.dst_name FROM symbols s JOIN edges e ON s.id=e.src_id"
+        " WHERE s.file=? AND e.kind='imports'", (caller_file,),
+    )}
     if cache is not None:
-        cache[key] = idx
-    return idx
+        cache[key] = modules
+    return modules
 
 
 def _import_related(conn: sqlite3.Connection, caller_file: str, target_file: str) -> bool:
@@ -131,7 +130,7 @@ def _import_related(conn: sqlite3.Connection, caller_file: str, target_file: str
         return True
     tq = langs.module_qual(target_file)
     tl = tq.rsplit(".", 1)[-1]
-    for d in _imports(conn).get(caller_file, ()):
+    for d in _imports(conn, caller_file):
         if d.startswith(".") and caller_file.endswith((".py", ".pyi")):
             # Relative imports carry a package identity. A leaf-name match here
             # would also admit other/query.py for "from . import query".
@@ -825,8 +824,10 @@ def tests_for(conn: sqlite3.Connection, sym: dict, limit: int = 6,
             add(test, 1)
     for test in _tests(conn, sym["name"], limit):
         add(test, 1)
-    if max_distance >= 2:
+    if max_distance >= 2 and len(rows) < limit:
         for caller, hop in _callers_up(conn, sym, depth=max_distance - 1):
+            if len(rows) >= limit:
+                break
             for test in _alias_callers(conn, caller):
                 if _is_test_file(test["file"]):
                     add(test, hop + 1, caller)
@@ -891,6 +892,46 @@ def _text_file_focus(root: Path, target: str) -> dict | None:
     }
 
 
+def _add_history(root, rel, budget, title, sub, sections):
+    # History is optional. Avoid spawning git when even a short entry cannot fit.
+    if budget is not None and budget <= 0:
+        return
+    left = budget_left(budget, title, sub, sections, reserve=20)
+    if left is not None and left <= 0:
+        return
+    log = gitx.file_log(root, rel, 3)
+    if log:
+        sections.append(("history", "## Recent changes\n" + "\n".join(
+            f"  {c['hash']} {c['date']} {c['subject'][:70]}" for c in log)))
+
+
+def _locations(callers, tests, max_callers, hint):
+    compact = {}
+    if callers or hint:
+        compact["callers"] = "\n".join([f"## Callers ({len(callers)}{hint}) · locations"] + [
+            f"### {c['qualname']}  {c['file']}:{c['call_line']}" for c in callers[:max_callers]
+        ])
+    if tests:
+        compact["tests"] = "\n".join([f"## Tests ({len(tests)}) · locations"] + [
+            f"### {t['qualname']}  {t['file']}:{t['start_line']}" for t in tests
+        ])
+    return compact
+
+
+def _caller_hint(name_only, hidden):
+    if not name_only:
+        return ""
+    return f" · +{name_only} name-only matches" + ("" if hidden else " hidden")
+
+
+def _candidates(hidden, max_callers):
+    rows = _dedupe(hidden)
+    places = [f"- {r['qualname']}  {r['file']}:{r['call_line']} → {r['dst_name']}"
+              for r in rows[:max_callers]]
+    return ("candidates", f"## Name-only candidates ({len(places)}/{len(rows)}, unverified)\n"
+            + "\n".join(places))
+
+
 @request_cache()
 def focus_payload(
     root: str | Path,
@@ -902,12 +943,16 @@ def focus_payload(
     max_tests: int = 4,
     budget: int | None = None,
     show_hidden: bool = False,
+    relations: bool = False,
 ) -> dict:
     root = Path(root).resolve()
     kind, obj, candidates = resolve(conn, target)
     sections: list[tuple[str, str]] = []
     meta: dict = {"target": target, "kind": kind, "candidates": candidates}
 
+    if relations and kind != "symbol":
+        return {**meta, "kind": "missing", "title": "# ctxmap focus · relations require a symbol",
+                "subtitle": target, "sections": [], "footer": ""}
     if kind == "missing":
         fallback = _text_file_focus(root, target.strip())
         if fallback:
@@ -999,14 +1044,27 @@ def focus_payload(
         tests = _dedupe(tests)
         if tests:
             sections.append(("tests", _tests_section(root, tests[:max_tests])))
-        log = gitx.file_log(root, rel, 3)
-        if log:
-            sections.append(("history", "## Recent changes\n" + "\n".join(
-                f"  {c['hash']} {c['date']} {c['subject'][:70]}" for c in log)))
+        _add_history(root, rel, budget, title, sub, sections)
         meta["symbol_list"] = [f"{s['qualname']}:{s['start_line']}" for s in syms[:12]]
     else:
         sym = obj
         rel = sym["file"]
+        stats: dict = {"candidates": []} if show_hidden else {}
+        callers = _callers(conn, sym["name"], sym["id"], prefer_file=rel, strict=True, stats=stats)
+        callees = _callees(conn, sym["id"])
+        tests = tests_for(conn, sym, limit=max_tests)
+        hidden = stats.get("candidates")
+        compact = _locations(callers, tests, max_callers, _caller_hint(stats.get("name_only"), hidden))
+        if relations:
+            sections.extend(compact.items())
+            if hidden:
+                sections.append(_candidates(hidden, max_callers))
+            if callees:
+                names = ", ".join(c["name"] for c in callees[:max_callees])
+                sections.append(("callees", f"## Callees ({len(callees)} by name)\n{names}"))
+            return {**meta, "title": f"# {sym['qualname']}  {rel}:{sym['start_line']}",
+                    "subtitle": "", "sections": sections, "footer": "", "must_keep": 1}
+
         lines = read_lines(root, rel)
         start, end = sym["start_line"], sym["end_line"]
         end_capped = min(end, start + MAX_SOURCE_LINES - 1)
@@ -1019,31 +1077,13 @@ def focus_payload(
         sections.append(("source", f"## Source\n```{lang}\n{body}\n```"))
         meta.update({"symbol": sym, "lines": len(lines)})
 
-        stats: dict = {"candidates": []} if show_hidden else {}
-        callers = _callers(conn, sym["name"], sym["id"], prefer_file=rel, strict=True, stats=stats)
-        callees = _callees(conn, sym["id"])
         sections.extend(_neighbour_sections(
             conn, root, callers, callees, max_callers, max_callees, prefer_file=rel,
             name_only=stats.get("name_only", 0), hidden=stats.get("candidates")))
-        tests = tests_for(conn, sym, limit=max_tests)
         if tests:
             sections.append(("tests", _tests_section(root, tests)))
-        # Keep locations available even when complete snippets would crowd out the source.
-        compact = {}
-        if callers or stats.get("name_only"):
-            heading = next(text.splitlines()[0] for name, text in sections if name == "callers")
-            compact["callers"] = "\n".join([heading + " · locations"] + [
-                f"### {c['qualname']}  {c['file']}:{c['call_line']}" for c in callers[:max_callers]
-            ])
-        if tests:
-            compact["tests"] = "\n".join([f"## Tests ({len(tests)}) · locations"] + [
-                f"### {t['qualname']}  {t['file']}:{t['start_line']}" for t in tests
-            ])
         meta["compact"] = compact
-        log = gitx.file_log(root, rel, 3)
-        if log:
-            sections.append(("history", "## Recent changes\n" + "\n".join(
-                f"  {c['hash']} {c['date']} {c['subject'][:70]}" for c in log)))
+        _add_history(root, rel, budget, title, sub, sections)
         # depth 2 — compressed one-liners, first to be dropped under budget;
         # with room left over it carries 1-2 second-hop bodies too
         left = budget_left(budget, title, sub, sections, reserve=80)
@@ -1078,9 +1118,7 @@ def _neighbour_sections(conn, root, callers, callees, max_callers, max_callees, 
                         name_only: int = 0, hidden: list[dict] | None = None) -> list[tuple[str, str]]:
     """Depth-1 neighbours: caller call-sites as code, callees as signature and place."""
     out: list[tuple[str, str]] = []
-    hint = f" · +{name_only} name-only matches" if name_only else ""
-    if name_only and not hidden:
-        hint += " hidden"
+    hint = _caller_hint(name_only, hidden)
     if callers:
         blocks = []
         unique_callers = _dedupe(callers)
@@ -1104,11 +1142,7 @@ def _neighbour_sections(conn, root, callers, callees, max_callers, max_callees, 
     elif name_only:  # every caller was a same-named call elsewhere: say so instead of no section
         out.append(("callers", f"## Callers (0{hint})"))
     if hidden:
-        rows = _dedupe(hidden)
-        places = [f"- {r['qualname']}  {r['file']}:{r['call_line']} → {r['dst_name']}"
-                  for r in rows[:max_callers]]
-        out.append(("candidates", f"## Name-only candidates ({len(places)}/{len(rows)}, unverified)\n"
-                    + "\n".join(places)))
+        out.append(_candidates(hidden, max_callers))
 
     if callees:
         same, near, far, missing = [], [], [], []

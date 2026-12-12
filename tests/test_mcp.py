@@ -222,3 +222,28 @@ def test_hidden_candidates_are_opt_in_and_separate(repo_ctx, capsys):
         callers, candidates = text.split("## Name-only candidates")
         assert "run_query" in callers and "other  app/unrelated.py" not in callers
         assert "unverified" in candidates and "other  app/unrelated.py:" in candidates
+
+
+def test_relations_mcp_uses_one_session_and_refreshes_callers(repo, monkeypatch, capsys):
+    sessions = []
+    update = store.update
+
+    def observe(*args, **kwargs):
+        sessions.append(kwargs["session"])
+        return update(*args, **kwargs)
+
+    def requests():
+        msg = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+               "params": {"name": "ctxmap_focus", "arguments": {"target": "parse", "relations": True}}}
+        yield json.dumps(msg)
+        write(repo, "app/new.py", "from .core import parse\ndef new_caller(): return parse('x')\n")
+        yield json.dumps(msg)
+
+    monkeypatch.setattr(store, "update", observe)
+    monkeypatch.setattr("sys.stdin", requests())
+    assert mcp_server.serve(str(repo)) == 0
+    before, after = [json.loads(line)["result"]["content"][0]["text"]
+                     for line in capsys.readouterr().out.splitlines()]
+    assert "new_caller" not in before and "new_caller" in after
+    assert "## Source" not in after and render.count_tokens(after) <= 256
+    assert len(sessions) == 2 and sessions[0] is sessions[1] and sessions[0] is not None

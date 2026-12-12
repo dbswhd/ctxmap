@@ -13,7 +13,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import cli, handoff
+from . import cli, handoff, store
 
 PROTOCOL_VERSION = "2024-11-05"
 INSTRUCTIONS = (
@@ -45,15 +45,17 @@ TOOLS = [
     },
     {
         "name": "ctxmap_focus",
-        "description": "Context pack for one symbol or file: real source, caller/callee call-site snippets, mapped tests, git history.",
+        "description": "Use relations=true for symbol caller/test locations and callee names. Omit it for source and history. Retry only if requested sections were cut.",
         "inputSchema": {
             "type": "object",
             "properties": {
+                "relations": {"type": "boolean", "default": False,
+                              "description": "Symbol caller/test locations and callee names only. No source or history."},
                 "show_hidden": {"type": "boolean", "default": False,
                                 "description": "List unverified name-only caller candidates separately."},
                 "target": {"type": "string", "description": "symbol name, qualname, file path or path:start-end"},
                 "root": {"type": "string", "description": "repository root (defaults to the server root)"},
-                "budget": {"type": "integer", "default": 1800},
+                "budget": {"type": "integer", "description": "Default 256 for relations, otherwise 1800."},
             },
             "required": ["target"],
         },
@@ -141,16 +143,19 @@ def _note_body(args: dict) -> str:
     return "\n\n".join(blocks)
 
 
-def _call(name: str, args: dict, root: str = ".") -> dict:
+def _call(name: str, args: dict, root: str = ".", *, session: store.UpdateSession | None = None) -> dict:
     root = args.get("root") or root
     if name == "ctxmap_map":
-        res = cli._map_text(root, int(args.get("budget", 1200)), source="mcp")
+        res = cli._map_text(root, int(args.get("budget", 1200)), source="mcp", session=session)
     elif name == "ctxmap_focus":
-        res = cli._focus_text(root, args["target"], int(args.get("budget", 1800)), 6, 6, source="mcp",
+        relations = args.get("relations") is True
+        budget = int(args.get("budget", 256 if relations else 1800))
+        res = cli._focus_text(root, args["target"], budget, 6, 6, source="mcp",
+                              relations=relations, session=session,
                               show_hidden=args.get("show_hidden") is True)
     elif name == "ctxmap_find":
         res = cli._find_text(root, args["pattern"], int(args.get("budget", 1800)), 3, 3, False, "auto",
-                             source="mcp")
+                             source="mcp", session=session)
     elif name == "handoff_read":
         # `render` already says "no note yet" or "not a git repo" in one line: an empty
         # repository is an answer, not an error, so nothing here raises.
@@ -182,7 +187,7 @@ def _written(note: dict) -> str:
     return " · ".join(bits)
 
 
-def _handle(req: dict, root: str = ".") -> dict | None:
+def _handle(req: dict, root: str = ".", *, session: store.UpdateSession | None = None) -> dict | None:
     method = req.get("method")
     rid = req.get("id")
     params = req.get("params") or {}
@@ -200,7 +205,7 @@ def _handle(req: dict, root: str = ".") -> dict | None:
         result = {"tools": TOOLS}
     elif method == "tools/call":
         try:
-            result = _call(params.get("name", ""), params.get("arguments") or {}, root)
+            result = _call(params.get("name", ""), params.get("arguments") or {}, root, session=session)
         except Exception as exc:  # report tool errors in-band
             result = {"content": [{"type": "text", "text": f"ctxmap error: {exc}"}], "isError": True}
     elif method == "ping":
@@ -213,6 +218,7 @@ def _handle(req: dict, root: str = ".") -> dict | None:
 def serve(root: str = ".") -> int:
     root = str(Path(root).resolve())
     sys.stderr.write(f"ctxmap MCP server ready (root={root})\n")
+    session = store.UpdateSession()
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -221,7 +227,7 @@ def serve(root: str = ".") -> int:
             req = json.loads(line)
         except json.JSONDecodeError:
             continue
-        resp = _handle(req, root)
+        resp = _handle(req, root, session=session)
         if resp is not None:
             sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
             sys.stdout.flush()

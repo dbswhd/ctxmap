@@ -13,10 +13,10 @@ from pathlib import Path
 from . import find, handoff, hooks, query, render, store, usage
 
 
-def _open(root: str, full: bool = False):
+def _open(root: str, full: bool = False, session: store.UpdateSession | None = None):
     root_path = Path(root).resolve()
     try:
-        return _update_index(root_path, full)
+        return _update_index(root_path, full, session)
     except sqlite3.DatabaseError as exc:
         if not store.is_corrupt(exc):
             raise
@@ -26,7 +26,7 @@ def _open(root: str, full: bool = False):
     with closing(sqlite3.connect(db.with_suffix(".recovery"), timeout=30)) as lock:
         lock.execute("BEGIN IMMEDIATE")
         try:
-            return _update_index(root_path, full)
+            return _update_index(root_path, full, session)
         except sqlite3.DatabaseError as exc:
             if not store.is_corrupt(exc):
                 raise
@@ -41,18 +41,19 @@ def _open(root: str, full: bool = False):
         return root_path, store.connect(root_path), check
 
 
-def _update_index(root: Path, full: bool):
+def _update_index(root: Path, full: bool, session: store.UpdateSession | None):
     conn = store.connect(root)
     try:
-        return root, conn, store.update(root, conn, full=full)
+        return root, conn, store.update(root, conn, full=full, session=session)
     except BaseException:
         conn.close()
         raise
 
 
-def _map_text(root: str, budget: int, full: bool = False, source: str = "cli") -> dict:
+def _map_text(root: str, budget: int, full: bool = False, source: str = "cli",
+              *, session: store.UpdateSession | None = None) -> dict:
     t0 = time.perf_counter()
-    root_path, conn, check = _open(root, full)
+    root_path, conn, check = _open(root, full, session)
     payload = query.map_payload(root_path, conn, check, check)
     out = render.fit(payload, budget, must_keep=0)
     out["check"] = check
@@ -63,11 +64,13 @@ def _map_text(root: str, budget: int, full: bool = False, source: str = "cli") -
 
 
 def _focus_text(root: str, target: str, budget: int, max_callers: int, max_callees: int,
-                full: bool = False, source: str = "cli", show_hidden: bool = False) -> dict:
+                full: bool = False, source: str = "cli", show_hidden: bool = False,
+                *, relations: bool = False, session: store.UpdateSession | None = None) -> dict:
     t0 = time.perf_counter()
-    root_path, conn, check = _open(root, full)
+    root_path, conn, check = _open(root, full, session)
     payload = query.focus_payload(root_path, conn, target, check, max_callers=max_callers,
-                                  max_callees=max_callees, budget=budget, show_hidden=show_hidden)
+                                  max_callees=max_callees, budget=budget,
+                                  show_hidden=show_hidden, relations=relations)
     out = render.fit(payload, budget)
     out["check"] = check
     out["target"] = payload.get("target")
@@ -88,8 +91,9 @@ def cmd_map(args) -> int:
 
 
 def cmd_focus(args) -> int:
-    res = _focus_text(args.root, args.target, args.budget, args.max_callers, args.max_callees, args.full,
-                      show_hidden=args.show_hidden)
+    budget = args.budget if args.budget is not None else (256 if args.relations else 1800)
+    res = _focus_text(args.root, args.target, budget, args.max_callers, args.max_callees, args.full,
+                      show_hidden=args.show_hidden, relations=args.relations)
     if args.json:
         print(json.dumps(res, ensure_ascii=False, indent=2))
     else:
@@ -99,9 +103,9 @@ def cmd_focus(args) -> int:
 
 def _find_text(root: str, pattern: str, budget: int, max_symbols: int, max_callers: int,
                ignore_case: bool, backend: str, full: bool = False, source: str = "cli",
-               *, include_matches: bool = False) -> dict:
+               *, include_matches: bool = False, session: store.UpdateSession | None = None) -> dict:
     t0 = time.perf_counter()
-    root_path, conn, check = _open(root, full)
+    root_path, conn, check = _open(root, full, session)
     payload = find.find_payload(
         root_path, conn, check, pattern,
         max_symbols=max_symbols, max_callers=max_callers,
@@ -328,7 +332,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     f = sub.add_parser("focus", parents=[common], help="source + callers/callees + tests for a symbol or file")
     f.add_argument("target", help="symbol name, qualname, file path or path:start-end")
-    f.add_argument("--budget", type=int, default=1800, help="token budget (default 1800)")
+    f.add_argument("--budget", type=int, help="token budget (default 1800, 256 with --relations)")
+    f.add_argument("--relations", action="store_true", help="symbol callers, tests and callee names without source or Git history")
     f.add_argument("--max-callers", type=int, default=6)
     f.add_argument("--max-callees", type=int, default=6)
     f.add_argument("--show-hidden", action="store_true", help="list unverified name-only caller candidates separately")
