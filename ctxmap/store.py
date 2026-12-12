@@ -455,11 +455,18 @@ def update(root: str | os.PathLike, conn: sqlite3.Connection, full: bool = False
     """Bring the index up to date.  Params: full=True rebuilds everything.
 
     All or nothing: a failure leaves the connection with no half-written rows to commit.
+    A transaction the caller already opened keeps what the caller wrote in it.
     """
+    nested = conn.in_transaction
+    if nested:
+        conn.execute("SAVEPOINT ctxmap_update")
     try:
         return _update(root, conn, full, session)
     except BaseException:
-        conn.rollback()
+        if nested:
+            conn.execute("ROLLBACK TO ctxmap_update")
+        else:
+            conn.rollback()
         raise
 
 
@@ -481,7 +488,14 @@ def _update(root: str | os.PathLike, conn: sqlite3.Connection, full: bool, sessi
         conn.execute("DELETE FROM files")
         conn.execute("DELETE FROM sqlite_sequence WHERE name='symbols'")
 
-    found = {rel: (st.st_mtime_ns, st.st_size) for rel, st in (session or UpdateSession()).sources(root)}
+    def scan() -> dict[str, tuple[int, int]]:
+        return {rel: (st.st_mtime_ns, st.st_size) for rel, st in (session or UpdateSession()).sources(root)}
+
+    def commits_by_others() -> int:
+        return conn.execute("PRAGMA data_version").fetchone()[0]
+
+    version = commits_by_others()
+    found = scan()
 
     def differences() -> tuple[dict, list[str], list[str]]:
         known = _indexed_files(conn)
@@ -489,8 +503,13 @@ def _update(root: str | os.PathLike, conn: sqlite3.Connection, full: bool, sessi
 
     known, changed, removed = differences()
     if (changed or removed) and not conn.in_transaction:
-        # Another session may have committed since that read: compare again under the write lock.
+        # Another session may have committed since that read: compare again under the write lock,
+        # with a new scan if it did, or our older one would undo what it just indexed.
         conn.execute("BEGIN IMMEDIATE")
+        if commits_by_others() != version:
+            if (listed := _listing.get()) is not None:
+                listed.clear()
+            found = scan()
         known, changed, removed = differences()
     # A first or forced index rebuilds links and counts in one pass; later updates adjust them.
     rebuild = full or not known

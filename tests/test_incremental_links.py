@@ -1,4 +1,5 @@
 """Incremental `tests` links and counts must equal a full re-index after any edit."""
+import contextvars
 import random
 
 import pytest
@@ -145,7 +146,7 @@ def test_rows_another_session_added_after_the_snapshot_are_not_kept(indexed, tmp
         if connection is conn and not raced:  # between our first read and our write lock
             raced.append(True)
             extra = write(repo, "app/late.py", "def late(): pass\n")
-            store.update(repo, other)
+            contextvars.Context().run(store.update, repo, other)  # another process: no shared listing
             extra.unlink()
         return known
 
@@ -154,3 +155,45 @@ def test_rows_another_session_added_after_the_snapshot_are_not_kept(indexed, tmp
     other.close()
     assert raced and result["removed"] == 1
     assert_matches_full(repo, conn, result, tmp_path)
+
+
+@pytest.mark.parametrize("commit_after_read", [0, 1], ids=["after-scan", "between-reads"])
+def test_an_older_scan_does_not_remove_what_another_session_indexed(indexed, tmp_path, monkeypatch, commit_after_read):
+    repo, conn, _ = indexed
+    write(repo, "app/core.py", "def brand_new(): pass\n")
+    other, indexed_files = store.connect(repo), store._indexed_files
+    reads = []
+
+    def race(connection):
+        def add_and_index():
+            write(repo, "app/late.py", "def late(): pass\n")
+            contextvars.Context().run(store.update, repo, other)  # another process: no shared listing
+
+        if connection is conn:
+            reads.append(True)
+            if commit_after_read == 0 and len(reads) == 1:
+                add_and_index()
+        known = indexed_files(connection)
+        if connection is conn and commit_after_read == 1 and len(reads) == 1:
+            add_and_index()
+        return known
+
+    monkeypatch.setattr(store, "_indexed_files", race)
+    with store.share_listing():  # a request caches its listing; the rescan must not reuse it
+        result = store.update(repo, conn)
+    other.close()
+    assert conn.execute("SELECT 1 FROM files WHERE path='app/late.py'").fetchone()
+    assert_matches_full(repo, conn, result, tmp_path)
+
+
+def test_failure_keeps_what_the_caller_already_wrote(indexed, monkeypatch):
+    repo, conn, _ = indexed
+    conn.execute("INSERT INTO meta(key, value) VALUES('mine', '1')")
+
+    def boom(root):
+        raise OSError("boom")
+
+    monkeypatch.setattr(store, "tracked_files", boom)
+    with pytest.raises(OSError):
+        store.update(repo, conn)
+    assert conn.execute("SELECT value FROM meta WHERE key='mine'").fetchone()[0] == "1"
