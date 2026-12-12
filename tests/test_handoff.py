@@ -332,6 +332,14 @@ def test_brief_is_four_lines_at_most_and_under_120_tokens(root):
     assert render.count_tokens(text) <= 120
 
 
+def test_brief_shows_the_goal_when_the_next_step_is_only_a_placeholder(root):
+    handoff.write_note(root, f"## 목표\nPR 병합 확인\n\n## 다음 한 수\n{handoff.PLACEHOLDER}\n")
+    res = handoff.payload(root)
+    first = handoff.brief(res).splitlines()[0]
+    assert res["next_step"] == ""
+    assert "목표: PR 병합 확인" in first and handoff.PLACEHOLDER not in first
+
+
 def test_brief_is_silent_without_a_note(root):
     assert handoff.brief(handoff.payload(root)) == ""
 

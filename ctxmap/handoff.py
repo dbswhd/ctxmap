@@ -427,6 +427,7 @@ def payload(root: str | os.PathLike) -> dict:
         "commits_since": None,
         "note_at": "",
         "next_step": "",
+        "goal": "",
         "stale": [],
         "gone": [],
         "new": [],
@@ -443,7 +444,10 @@ def payload(root: str | os.PathLike) -> dict:
     parsed = parse_note(text)
     sections = parsed["sections"]
     res["note_at"] = parsed["at"] or _meta(root).get("handoff_at", "")
-    res["next_step"] = " ".join((sections.get("next") or "").split())
+    # An auto-written placeholder is an empty section, not something to report as the step.
+    for key, section in (("next_step", "next"), ("goal", "goal")):
+        value = sections.get(section) or ""
+        res[key] = "" if value.strip() == PLACEHOLDER else " ".join(value.split())
     res["note_files"] = note_files(sections.get("files", ""))
 
     head = gitx._run(root, "rev-parse", "--short", "HEAD")
@@ -574,10 +578,12 @@ def brief(res: dict) -> str:
         return ""  # an empty "nothing here" line is still noise in the context
     if res["status"] in ("not-git", "no-commits", "no-baseline", "baseline-missing"):
         return f"handoff: {res['message']}\n"
-    step = _step_short(res["next_step"])
+    # No next step written (an auto note): the goal is the next most useful line.
+    label = "다음" if res["next_step"] else "목표"
+    step = _step_short(res["next_step"] or res["goal"])
     hit = len({r["path"] for r in res["stale"] + res["new"] if r.get("mention")})
     when = (res["note_at"] or "")[:16]
-    first = f"HANDOFF {res['baseline']} {when} · 다음: {step or '(비어 있음)'}"
+    first = f"HANDOFF {res['baseline']} {when} · {label}: {step or '(비어 있음)'}"
     if hit:
         first += f" · 이미 있음 {hit}"
     second = (
@@ -587,7 +593,7 @@ def brief(res: dict) -> str:
     text = f"{first}\n{second}\n"
     while len(text) > BRIEF_CHARS and len(step) > 12:
         step = _step_short(step, len(step) - 8)
-        text = f"HANDOFF {res['baseline']} {when} · 다음: {step}{f' · 이미 있음 {hit}' if hit else ''}\n{second}\n"
+        text = f"HANDOFF {res['baseline']} {when} · {label}: {step}{f' · 이미 있음 {hit}' if hit else ''}\n{second}\n"
     return text
 
 
