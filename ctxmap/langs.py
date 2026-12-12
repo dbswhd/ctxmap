@@ -1,4 +1,4 @@
-"""tree-sitter based symbol / edge extraction for Python, JavaScript and TypeScript.
+"""tree-sitter based symbol / edge extraction for Python, JavaScript, TypeScript and Swift.
 
 One parse per file yields:
   * symbols - the module itself plus every def/class/method (kind, line span, signature)
@@ -26,6 +26,7 @@ LANG_BY_EXT = {
     ".cjs": "javascript",
     ".ts": "typescript",
     ".tsx": "tsx",
+    ".swift": "swift",
 }
 
 _TS_BUILDERS = {"typescript": "language_typescript", "tsx": "language_tsx"}
@@ -38,7 +39,7 @@ def detect_lang(path: str) -> str | None:
 
 
 # Bump when extraction rules change: `store.update` rebuilds an index made by another version.
-EXTRACTOR = 7
+EXTRACTOR = 11
 
 
 def family(path: str) -> str:
@@ -47,7 +48,8 @@ def family(path: str) -> str:
     return "js" if lang in ("javascript", "typescript", "tsx") else lang
 
 
-def pick_definition(cands: list[dict], src_file: str = "", src_qual: str = "", member: bool = False) -> dict | None:
+def pick_definition(cands: list[dict], src_file: str = "", src_qual: str = "", member: bool = False,
+                    owner: str = "") -> dict | None:
     """Which same-named definition (`file`, `qualname`, in the caller's preferred order) a
     name-only call from `src_file`/`src_qual` points at, or None when the name cannot tell.
 
@@ -58,6 +60,9 @@ def pick_definition(cands: list[dict], src_file: str = "", src_qual: str = "", m
     """
     if member:
         cands = [c for c in cands if "." in c["qualname"]]
+        named = [c for c in cands if owner and c["qualname"].rpartition(".")[0].rsplit(".", 1)[-1] == owner]
+        if named:  # `ExamScope.pages(...)`: the receiver names the type
+            cands = named
     same = [c for c in cands if c["file"] == src_file]
     if same:
         owner = src_qual.rpartition(".")[0]
@@ -90,6 +95,7 @@ def is_test_path(path: str) -> bool:
         or name.endswith(".test.js")
         or name.endswith(".test.ts")
         or name.endswith(".spec.ts")
+        or name.endswith(("tests.swift", "test.swift"))
         or "/tests/" in p
         or "/test/" in p
     )
@@ -111,6 +117,10 @@ def _parser(lang: str):
         capsule = mod.language()
     elif lang == "javascript":
         import tree_sitter_javascript as mod
+
+        capsule = mod.language()
+    elif lang == "swift":
+        import tree_sitter_swift as mod
 
         capsule = mod.language()
     else:
@@ -140,6 +150,7 @@ class RawEdge:
     line: int
     member: bool = False  # `obj.name()` on an object, not a module: a method, never a top-level function
     dst_module: str = ""
+    owner: str = ""  # `Type.name()`: the type the receiver names, which picks between same-named methods
 
 
 # --------------------------------------------------------------------------- #
@@ -457,6 +468,134 @@ def _js_bases(node, source: bytes) -> list[str]:
     return []
 
 
+# --------------------------------------------------------------------------- #
+# Swift
+# --------------------------------------------------------------------------- #
+# shortcut: name-level like the rest - no type inference, so `x.load()` reaches any `load` method;
+# SourceKit (Xcode's index) would resolve it, at the cost of a build. Upgrade if callers stay noisy.
+_SWIFT_TYPES = {"class", "struct", "enum", "actor"}
+
+# SwiftUI modifiers and Foundation / Combine / collection methods: on anything but self they are
+# the framework's, and a name-only edge would make every view `.padding()` a caller of the repo's.
+_SWIFT_NOISE = frozenset("""
+padding frame background foregroundColor foregroundStyle font fontWeight bold italic opacity
+offset overlay cornerRadius clipShape shadow border tint accentColor disabled hidden id tag
+onAppear onDisappear onChange onTapGesture onReceive onSubmit onDelete onMove task refreshable
+sheet fullScreenCover alert confirmationDialog popover navigationTitle navigationBarTitleDisplayMode
+toolbar toolbarBackground navigationDestination searchable environment environmentObject
+listStyle buttonStyle labelStyle pickerStyle textFieldStyle frame fixedSize layoutPriority
+scaleEffect rotationEffect animation transition gesture simultaneousGesture contentShape
+allowsHitTesting ignoresSafeArea safeAreaInset edgesIgnoringSafeArea lineLimit multilineTextAlignment
+truncationMode keyboardType textContentType autocorrectionDisabled focused submitLabel
+resizable aspectRatio scaledToFit scaledToFill renderingMode imageScale symbolRenderingMode
+append insert remove removeAll removeFirst removeLast contains first last filter map compactMap
+flatMap reduce sorted sort forEach enumerated reversed joined split prefix suffix dropFirst
+dropLast firstIndex lastIndex allSatisfy min max count index isEmpty starts hasPrefix hasSuffix
+replacingOccurrences components trimmingCharacters lowercased uppercased appending
+data decode encode jsonObject write read close open fileExists createDirectory removeItem
+contentsOfDirectory url path appendingPathComponent deletingLastPathComponent
+sink store send assign receive eraseToAnyPublisher subscribe cancel
+async sync asyncAfter post addObserver removeObserver set value object string integer bool
+resume dataTask perform performAndWait
+range rounded union intersection intersects insetBy offsetBy applying distance next init
+""".split())
+# SwiftUI / Foundation types built by a bare call: `Group { }` is SwiftUI's, not a repo `Group`.
+_SWIFT_FRAMEWORK_TYPES = frozenset("""
+Text Image Button Label Group VStack HStack ZStack LazyVStack LazyHStack LazyVGrid LazyHGrid
+ForEach List Section Spacer Divider ScrollView ScrollViewReader GeometryReader NavigationStack
+NavigationView NavigationLink TabView Toggle Picker Slider Stepper TextField SecureField TextEditor
+Menu Form Grid GridRow Color Font Circle Rectangle RoundedRectangle Capsule Path AnyView EmptyView
+ProgressView ShareLink Link Gauge Canvas TimelineView ViewThatFits ContentUnavailableView
+URL Date Data UUID String Int Double Float Bool Array Dictionary Set CGFloat CGPoint CGSize CGRect
+Task DispatchQueue JSONDecoder JSONEncoder NSError Result Binding State Published
+""".split())
+_SWIFT_OWN = {"self", "Self", "super"}
+_TYPE_RX = re.compile(r"[A-Z]\w*")
+_SWIFT_BINARY = {"additive_expression", "multiplicative_expression", "comparison_expression",
+                 "equality_expression", "conjunction_expression", "disjunction_expression",
+                 "nil_coalescing_expression", "range_expression", "infix_expression"}
+# Receivers that are framework objects by name: `context.fetch` (SwiftData / Core Data),
+# `FileManager.default.fileExists`. Matched on the receiver's first or last component.
+_SWIFT_FRAMEWORK_RECEIVERS = frozenset("""
+context modelContext mainContext viewContext backgroundContext container session urlSession
+decoder encoder defaults userDefaults notificationCenter fileManager bundle queue
+FileManager UserDefaults NotificationCenter URLSession Bundle ProcessInfo DispatchQueue Task
+JSONDecoder JSONEncoder Date Calendar Locale NSWorkspace UIApplication NSApplication
+""".split())
+
+
+def _swift_type_name(node) -> str:
+    n = node.child_by_field_name("name")
+    return _ntext(n).split("<", 1)[0].strip() if n is not None else ""
+
+
+def _defs_swift(node, prefix: str, acc: list) -> None:
+    for ch in node.children:
+        t = ch.type
+        if t == "class_declaration":
+            kind_node = ch.child_by_field_name("declaration_kind")
+            kind = _ntext(kind_node)
+            name = _swift_type_name(ch)
+            if not name:
+                continue
+            if kind == "extension":  # members land under the type they extend, no second symbol
+                _defs_swift(ch, name, acc)
+                continue
+            qual = _join(prefix, name)
+            acc.append((ch, name, qual, "class", ch.start_point[0]))
+            _defs_swift(ch, qual, acc)
+        elif t == "protocol_declaration":
+            name = _swift_type_name(ch)
+            if name:
+                qual = _join(prefix, name)
+                acc.append((ch, name, qual, "class", ch.start_point[0]))
+        elif t in ("function_declaration", "init_declaration"):
+            name = "init" if t == "init_declaration" else _ntext(ch.child_by_field_name("name"))
+            if name:
+                qual = _join(prefix, name)
+                acc.append((ch, name, qual, "function", ch.start_point[0]))
+                _defs_swift(ch, qual, acc)
+        else:
+            _defs_swift(ch, prefix, acc)
+
+
+def _swift_callee(node, source: bytes) -> tuple[str, bool, str]:
+    """(edge name, is a method call, receiver type when the receiver is a bare type name)."""
+    fn = node.children[0] if node.children else None
+    # tree-sitter-swift reads `a + helper(x)` as `(a + helper)(x)`: the callee is the last operand
+    while fn is not None and fn.type in _SWIFT_BINARY and fn.named_children:
+        fn = fn.named_children[-1]
+    if fn is None:
+        return "", False, ""
+    if fn.type == "simple_identifier":
+        name = _text(fn, source)  # `helper(x)`, or `LibraryStore(api:)` building a type
+        return ("" if name in _SWIFT_FRAMEWORK_TYPES else name), False, ""
+    if fn.type != "navigation_expression":
+        return "", False, ""
+    suffix = fn.child_by_field_name("suffix")
+    target = fn.child_by_field_name("target")
+    name_node = next((c for c in (suffix.children if suffix else []) if c.type == "simple_identifier"), None)
+    if name_node is None:
+        return "", False, ""
+    name = _text(name_node, source)
+    receiver = _text(target, source) if target is not None else ""
+    if receiver in _SWIFT_OWN:
+        return name, True, ""
+    lead = _LEAD_RX.match(receiver)
+    if name in _SWIFT_NOISE or receiver.rsplit(".", 1)[-1] in _SWIFT_FRAMEWORK_RECEIVERS or (
+            lead and lead.group(0) in _SWIFT_FRAMEWORK_RECEIVERS):
+        return "", True, ""
+    return name, True, (receiver if _TYPE_RX.fullmatch(receiver) else "")
+
+
+def _swift_bases(node, source: bytes) -> list[str]:
+    out = []
+    for ch in node.children:
+        if ch.type == "inheritance_specifier":
+            out.append(_text(ch, source).split("<", 1)[0].strip())
+    return out
+
+
 _PY_SCOPES = {*_PY_DEFS, "lambda", "list_comprehension", "set_comprehension",
               "dictionary_comprehension", "generator_expression"}
 _JS_SCOPES = {*_JS_FUNCS, *_JS_FUNC_VALUES, "generator_function", "method_definition"}
@@ -652,6 +791,8 @@ def extract(source: bytes, lang: str, rel_path: str) -> tuple[list[RawSymbol], l
     defs: list = []
     if lang == "python":
         _defs_py(root, "", defs)
+    elif lang == "swift":
+        _defs_swift(root, "", defs)
     else:
         _defs_js(root, "", defs)
 
@@ -681,7 +822,17 @@ def extract(source: bytes, lang: str, rel_path: str) -> tuple[list[RawSymbol], l
         t = node.type
         row = node.start_point[0]
         owner = stack[-1] if stack else 0
-        if lang == "python":
+        if lang == "swift":
+            if t == "call_expression":
+                nm, member, recv_type = _swift_callee(node, source)
+                if nm:
+                    edges.append(RawEdge(owner, nm, "calls", row + 1, member, owner=recv_type))
+            elif t == "import_declaration":
+                edges.append(RawEdge(owner, _text(node, source).split()[-1], "imports", row + 1))
+            elif t == "class_declaration" and idx is not None:
+                for b in _swift_bases(node, source):
+                    edges.append(RawEdge(idx, b, "inherits", row + 1))
+        elif lang == "python":
             if t == "call":
                 nm, member = _py_callee(node, source, bound, std)
                 calls.append((len(edges) if nm else None, owner, node))
