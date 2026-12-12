@@ -22,7 +22,7 @@
 3. 호출자 중 하나의 이웃이 궁금해서 네 번째 파일을 읽는다.
 4. 그때쯤 컨텍스트의 대부분이 import문과 docstring, 질문과 무관한 코드로 나가 있다.
 
-`ctxmap focus focus_payload`는 이걸 한 번에 답한다. 함수 본문, 호출자는 파일 전체가 아니라 호출 줄, 테스트는 테스트 본문, 그리고 downstream이 이름 기반이라 빠진 곳이 있을 수 있다는 단서까지. 같은 저장소, 같은 질문에 **`rg` + 파일 읽기 5회 / 17,136토큰** 대 **`ctxmap` 1회 / 1,896토큰**이다(아래 실측).
+`ctxmap focus focus_payload`는 함수 본문과 호출자, 관련 테스트를 한 번에 찾는다. 본문이 길면 호출 줄과 테스트 본문 대신 파일·줄 번호를 우선 남긴다. `trimmed:` 뒤에 생략된 항목이 나오면 `ctxmap focus focus_payload --budget 3600`으로 더 볼 수 있다.
 
 ## 하는 일
 
@@ -86,6 +86,7 @@ ctxmap usage --sessions --root ~/src/my-project             # 세션별 토큰
 | `--root` | 저장소 루트 (기본 `.`) |
 | `--budget` | 토큰 예산 (map 1200 / focus·find 1800 기본) |
 | `--max-callers` / `--max-callees` | 스니펫으로 보여 줄 이웃 개수 (기본 6) |
+| `--show-hidden` | `focus`에서 이름만 일치하는 미검증 호출 후보를 별도 표시 (MCP `show_hidden: true`, 기본 꺼짐) |
 | `--max-symbols` | `find`이 확장할 심볼 수 (기본 3) |
 | `--backend` | `find` 검색 백엔드 `auto`/`rg`/`git`/`python` (기본 auto) |
 | `-i` | `find` 대소문자 무시 (기본은 스마트 케이스) |
@@ -182,7 +183,7 @@ root /tmp/ctxmap-demo/tiny-service · HEAD ebf8121 feat: report formatting
 [tokens ~792 / 1,800 · tiktoken:cl100k_base]
 ````
 
-읽을 곳이 셋이다. 호출자는 파일이 아니라 **호출 줄**로 온다. 테스트는 대상 심볼을 직접 부르는 것(`1-hop`)과 그 심볼을 부르는 함수를 거치는 것(`3-hop`)으로 나뉜다. 마지막 줄은 항상 예산 대비 토큰을 적고, 잘렸으면 어느 섹션이 빠졌는지 말한다 — 조용히 자르지 않는다.
+호출자는 호출 줄로 표시한다. 테스트는 대상 심볼을 직접 부르는 것(`1-hop`)과 호출자를 거쳐 도달하는 것으로 구분한다. `locations`는 위치만 남겼다는 뜻이다. 예산이 아주 작으면 `trimmed: …` 또는 `…`만 들어간다. JSON의 `trimmed`에는 전체 생략 목록이 남는다.
 
 ### 증분 갱신
 
@@ -208,7 +209,9 @@ root /tmp/ctxmap-demo/tiny-service · HEAD ebf8121 feat: report formatting
 | `focus fit` | 1,487 tok vs 26,543 tok (파일 12개, 94.4%↓) |
 | `map` | 저장소 전체 578 tok |
 
-"관련 파일 전체"는 focus가 실제로 보여 주는 파일(정의 파일 + 호출자 파일 + 테스트 파일)을 통째로 읽은 양이다. 증분 체크는 실행마다 20~26 ms 범위에서 흔들린다(파일 stat + git ls-files).
+이 표는 과거 버전의 측정값이다. 비교 기준은 정의 파일과 같은 이름의 호출·테스트 엣지가 있는 모든 파일의 전체 본문이다. 숨겨진 후보도 포함하므로 필요한 줄만 읽을 때의 절감률과 다르다.
+
+`.venv/bin/python bench.py --quality`로 [탐색 품질 벤치마크](docs/benchmark.md)를 실행할 수 있다. 고정된 세 과제에서 `focus`와 `rg` + 인접 줄 읽기의 호출자 정밀도·재현율, 테스트 재현율, 정답 일치율, 추가 조회 포함 총 출력 토큰과 p95 시간을 비교한다. 찾은 위치에 인자 전달 방식 변경을 적용하고 테스트 통과율도 따로 측정한다. 이 수정은 고정된 스크립트가 수행한다.
 
 같은 저장소, 같은 질문을 셸 경로와 ctxmap으로 나란히 재면:
 
@@ -469,7 +472,7 @@ source(대상 본문)  >  callers/callees(깊이 1, 실제 스니펫)  >  tests 
 ```
 
 * 첫 섹션(`source`)은 버리지 않고 예산에 맞게 잘라 낸다(파일 포커스는 `symbols` 아웃라인까지 must-keep).
-* 토큰 예산에 여유가 있으면 출력 끝에 `[tokens ~N / budget · tokenizer]`와 `trimmed: …`를 표시한다. JSON에는 최종 출력의 토큰 수와 잘린 섹션 목록을 항상 포함한다.
+* 예산이 부족하면 토큰 수 표시보다 생략 안내를 먼저 남긴다. JSON에는 최종 출력의 토큰 수와 잘린 섹션 목록을 항상 포함한다.
 
 ## 노이즈 제어 (이름 기반 그래프의 한계를 줄이는 장치)
 
