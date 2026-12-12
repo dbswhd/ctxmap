@@ -232,3 +232,54 @@ def test_session_distinguishes_roots_with_identical_listings(tmp_path):
         with store.connect(root) as conn:
             store.update(root, conn, session=session)
             assert _names(conn, "main.py") == {name}
+
+
+@pytest.mark.parametrize("command", ["map", "find"])
+def test_one_git_listing_per_request(repo, monkeypatch, command):
+    calls = []
+    run = subprocess.run
+
+    def record(argv, *args, **kwargs):
+        if "ls-files" in argv and "--cached" in argv:
+            calls.append(argv)
+        return run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", record)
+    session = store.UpdateSession()
+
+    def request():
+        if command == "map":
+            return cli._map_text(str(repo), 1200, session=session)
+        return cli._find_text(str(repo), "fresh_marker", 1800, 3, 3, False, "python", session=session)
+
+    request()
+    assert len(calls) == 1
+    write(repo, "app/extra.py", "def fresh_marker(): pass\n")
+    write(repo, "new.go", "package main\n")
+    result = request()
+    assert len(calls) == 2
+    assert result["check"]["added"] == 1
+    assert ("go 1" if command == "map" else "fresh_marker") in result["text"]
+
+
+def test_listing_context_resets_on_error_and_keeps_roots_separate(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    write(a, "a.py", "")
+    write(b, "b.py", "")
+    with pytest.raises(RuntimeError), store.share_listing():
+        assert store.tracked_files(a) == ["a.py"]
+        assert store.tracked_files(b) == ["b.py"]
+        write(a, "other.py", "")
+        raise RuntimeError("interrupted request")
+    assert set(store.tracked_files(a)) == {"a.py", "other.py"}
+
+
+def test_listing_decode_preserves_git_names_and_rechecks_same_length_paths(repo):
+    old = write(repo, "app/한 글\n1.py", "")
+    first = store.tracked_files(repo)
+    assert "app/한 글\n1.py" in first
+    first.clear()
+    assert "app/한 글\n1.py" in store.tracked_files(repo)
+    old.rename(repo / "app/한 글\n2.py")
+    second = store.tracked_files(repo)
+    assert "app/한 글\n1.py" not in second and "app/한 글\n2.py" in second

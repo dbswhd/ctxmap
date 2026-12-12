@@ -9,8 +9,7 @@ Tables (as specified):
 The index is refreshed right before a query: `git ls-files --cached --others
 --exclude-standard` gives the tracked set plus the new files that are not
 `git add`ed yet (`.gitignore` still wins), stat() decides what changed, and only
-those files are re-parsed.  With no changes the whole check is a couple of
-dozen milliseconds.
+those files are re-parsed. Each request shares a single file listing.
 """
 from __future__ import annotations
 
@@ -20,6 +19,9 @@ import stat
 import subprocess
 import time
 from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from functools import lru_cache
 from pathlib import Path
 
 from . import langs
@@ -176,7 +178,37 @@ def vendored(rel: str) -> bool:
     return ".min." in name or "-min." in name or any(p in _VENDOR_DIRS for p in parts[:-1])
 
 
+_listing: ContextVar[dict[Path, list[str]] | None] = ContextVar("file_listing", default=None)
+
+
+@contextmanager
+def share_listing():
+    """Share one listing between the index and its consumer for this request only."""
+    token = _listing.set({})
+    try:
+        yield
+    finally:
+        _listing.reset(token)
+
+
 def tracked_files(root: str | os.PathLike) -> list[str]:
+    root = Path(root)
+    cache = _listing.get()
+    if cache is None:
+        return _list_files(root)
+    if root not in cache:
+        cache[root] = _list_files(root)
+    return cache[root]
+
+
+@lru_cache(maxsize=1)
+def _decode_listing(raw: bytes) -> tuple[str, ...]:
+    """Reuse parsing only for byte-identical Git responses, never the Git check."""
+    names = raw.decode("utf-8", "replace").split("\0")
+    return tuple(dict.fromkeys(name for name in names if name and not name.startswith(SKIP_PREFIXES)))
+
+
+def _list_files(root: Path) -> list[str]:
     """Files to index: git-known paths plus untracked ones that are not ignored.
 
     `--cached --others --exclude-standard` is `git ls-files` widened to files that
@@ -184,18 +216,13 @@ def tracked_files(root: str | os.PathLike) -> list[str]:
     moment it is saved, while `--exclude-standard` still honours .gitignore (and
     .git/info/exclude, core.excludesFile) so build output and secrets stay out.
     """
-    root = Path(root)
     try:
         out = subprocess.run(
             ["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
             env={**os.environ, "LC_ALL": "C"},
             capture_output=True, check=True, timeout=30,
         ).stdout
-        files = [
-            f.decode("utf-8", "replace") for f in out.split(b"\0")
-            if f and not f.decode("utf-8", "replace").startswith(SKIP_PREFIXES)
-        ]
-        return list(dict.fromkeys(files))
+        return list(_decode_listing(out))
     except FileNotFoundError:  # Git is optional for non-worktree indexing.
         pass
     except subprocess.CalledProcessError as exc:

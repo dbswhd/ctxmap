@@ -95,7 +95,7 @@ When a multi-file trace leads to a text file without a symbol pack, `ctxmap focu
 
 Use `ctxmap focus focus_payload --relations` for locations. This mode skips source snippets and Git history. If the requested locations are present, a dropped optional section needs no retry. Regular `focus` keeps its 1,800-token default and skips Git history when there is too little room for an entry.
 
-The MCP server reuses path classification when the last root and file list match. It checks Git membership and file metadata on every request, including untracked and ignored file changes. See the [Django measurements and reproduction steps](docs/benchmark.md#django-521).
+Each request checks Git membership and file metadata. `map` and the Python search backend share the listing from the index refresh within that request. Byte-identical Git output reuses the last decoded paths. MCP also reuses path classification when the root and file list match. See the [Django measurements and reproduction steps](docs/benchmark.md#git-listing-comparison).
 
 `CTXMAP_TOKENIZER=chars` skips the tiktoken import (about 0.3 s) and uses the heuristic. `CTXMAP_NO_LOG=1` stops writing the usage log.
 

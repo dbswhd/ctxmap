@@ -50,6 +50,7 @@ def _update_index(root: Path, full: bool, session: store.UpdateSession | None):
         raise
 
 
+@store.share_listing()
 def _map_text(root: str, budget: int, full: bool = False, source: str = "cli",
               *, session: store.UpdateSession | None = None) -> dict:
     t0 = time.perf_counter()
@@ -101,6 +102,7 @@ def cmd_focus(args) -> int:
     return 0 if res.get("kind") != "missing" else 2
 
 
+@store.share_listing()
 def _find_text(root: str, pattern: str, budget: int, max_symbols: int, max_callers: int,
                ignore_case: bool, backend: str, full: bool = False, source: str = "cli",
                *, include_matches: bool = False, session: store.UpdateSession | None = None) -> dict:
