@@ -49,6 +49,8 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
+                "show_hidden": {"type": "boolean", "default": False,
+                                "description": "List unverified name-only caller candidates separately."},
                 "target": {"type": "string", "description": "symbol name, qualname, file path or path:start-end"},
                 "root": {"type": "string", "description": "repository root (defaults to the server root)"},
                 "budget": {"type": "integer", "default": 1800},
@@ -144,7 +146,8 @@ def _call(name: str, args: dict, root: str = ".") -> dict:
     if name == "ctxmap_map":
         res = cli._map_text(root, int(args.get("budget", 1200)), source="mcp")
     elif name == "ctxmap_focus":
-        res = cli._focus_text(root, args["target"], int(args.get("budget", 1800)), 6, 6, source="mcp")
+        res = cli._focus_text(root, args["target"], int(args.get("budget", 1800)), 6, 6, source="mcp",
+                              show_hidden=args.get("show_hidden") is True)
     elif name == "ctxmap_find":
         res = cli._find_text(root, args["pattern"], int(args.get("budget", 1800)), 3, 3, False, "auto",
                              source="mcp")

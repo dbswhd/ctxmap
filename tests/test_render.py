@@ -198,3 +198,40 @@ def test_line_gutter_is_as_wide_as_the_file():
     # one width per file, so a window at line 8 lines up with one at line 150
     wide = [f"line {i}" for i in range(1, 1200)]
     assert query.numbered(wide, 8, 10).splitlines()[0].startswith("   8| ")
+
+
+def test_tight_packs_signal_trimming_even_without_telemetry(monkeypatch):
+    payload = {"title": "Trace", "subtitle": "경로",
+               "sections": [("source", "한글 text 🚀\n" * 90), ("tests", "extra")]}
+    for mode in ("auto", "chars"):
+        monkeypatch.setattr(render, "_MODE", mode)
+        monkeypatch.setattr(render, "_state", {"enc": None, "tried": False})
+        for budget in (0, 1, 2, 4, 8, 16, 60, 140, 250):
+            pack = render.fit(payload, budget)
+            assert pack["trimmed"]
+            assert pack["tokens"] == render.count_tokens(pack["text"]) <= budget
+            if budget >= render.count_tokens("trimmed: …"):
+                assert "trimmed:" in pack["text"]
+            elif budget:
+                assert "…" in pack["text"]
+
+
+def test_long_symbol_keeps_caller_and_test_locations(indexed):
+    repo, conn, _ = indexed
+    write(repo, "app/long.py", "def calculate(value):\n" + "    value = value + 1\n" * 120 +
+          "    return value\n")
+    write(repo, "app/outer.py", "from . import long\ndef run():\n    return long.calculate(1)\n")
+    write(repo, "tests/test_long.py", "from app.long import calculate\n"
+          "def test_calc():\n    assert calculate(0) == 120\n")
+    payload = query.focus_payload(repo, conn, "calculate", store.update(repo, conn))
+    packed = render.fit(payload, 512, details=True)
+    text = packed["text"]
+    assert "def calculate" in text and "run  app/outer.py:3" in text
+    assert "test_calc  tests/test_long.py:2" in text
+    assert "trimmed: source(truncated)" in text and "--budget 1024" in text
+    assert "callers(locations)" in packed["trimmed"] and "tests(locations)" in packed["trimmed"]
+    assert text.count("```") == 2
+    assert packed["tokens"] == render.count_tokens(text) <= 512
+    assert all(s["text"] in text for s in packed["section_details"] if s["kept"])
+    full = render.fit(payload, 5000)
+    assert not full["trimmed"] and "assert calculate(0)" in full["text"]

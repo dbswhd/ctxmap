@@ -305,3 +305,22 @@ def _symbol(conn, file, name):
 
 def _callers(conn, symbol):
     return query._callers(conn, symbol["name"], symbol["id"], prefer_file=symbol["file"], strict=True)
+
+
+def test_relative_module_calls_are_package_specific(tmp_path):
+    from conftest import write
+
+    write(tmp_path, "pkg/query.py", "def lookup(): pass\n")
+    write(tmp_path, "pkg/actions.py", "from . import (store, query)\ndef direct(): query.lookup()\n")
+    write(tmp_path, "pkg/sub/view.py", "def nested():\n    from .. import query\n    query.lookup()\n")
+    write(tmp_path, "other/query.py", "def lookup(): pass\n")
+    write(tmp_path, "other/actions.py", "from . import query\ndef unrelated(): query.lookup()\n")
+    conn = store.connect(tmp_path)
+    try:
+        store.update(tmp_path, conn)
+        for path, expected in [("pkg/query.py", {"direct", "nested"}), ("other/query.py", {"unrelated"})]:
+            symbol = conn.execute("SELECT * FROM symbols WHERE file=? AND name='lookup'", (path,)).fetchone()
+            rows = query._callers(conn, "lookup", symbol["id"], prefer_file=path, strict=True)
+            assert {r["name"] for r in rows} == expected
+    finally:
+        conn.close()
