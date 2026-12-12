@@ -308,7 +308,7 @@ def cmd_hook_uninstall(args) -> int:
 def cmd_serve(args) -> int:
     from .mcp_server import serve
 
-    return serve(args.root)
+    return serve(args.root, git_status=args.git_status)
 
 
 def cmd_ui(args) -> int:
@@ -402,6 +402,8 @@ def build_parser() -> argparse.ArgumentParser:
     uni.set_defaults(func=cmd_hook_uninstall)
 
     v = sub.add_parser("serve", parents=[common], help="MCP server over stdio")
+    v.add_argument("--git-status", action="store_true",
+                   help="experimental: let repeated focus requests list files from HEAD plus git status")
     v.set_defaults(func=cmd_serve)
 
     u = sub.add_parser("ui", help="local read-only graph viewer in the browser")

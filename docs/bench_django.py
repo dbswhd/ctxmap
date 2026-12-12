@@ -10,13 +10,14 @@ import re
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
-from ctxmap import render  # noqa: E402
+from ctxmap import render, store  # noqa: E402
 
 DJANGO = "bc833e8883db4a333a6485d91637b78c85e2b13b"
 # Direct production call sites manually checked against Django 5.2.1.
@@ -29,10 +30,10 @@ SITES = {
 
 
 @contextmanager
-def server(source, root):
+def server(source, root, *flags, env=()):
     with subprocess.Popen(
-        [sys.executable, "-m", "ctxmap", "serve", "--root", str(root)],
-        cwd=source, env={**os.environ, "PYTHONPATH": str(source)},
+        [sys.executable, "-m", "ctxmap", "serve", "--root", str(root), *flags],
+        cwd=source, env={**os.environ, "PYTHONPATH": str(source), **dict(env)},
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
     ) as proc:
         def request(name, relations=False):
@@ -59,6 +60,127 @@ def server(source, root):
             proc.wait(timeout=30)
 
 
+# --git-status: (name, untracked cache, relations). One mutation per step, applied to both copies.
+SCENARIOS = [
+    ("clean", "off", True), ("clean", "enabled", True), ("clean", "primed", True), ("clean", "primed", False),
+    *[(name, cache, True) for name in ("save", "new_file", "new_dir", "staged", "mixed", "commit")
+      for cache in ("off", "primed")],
+]
+SAVED = ["django/utils/version.py", "django/utils/dates.py", "django/core/signals.py", "django/http/cookie.py"]
+
+
+def git(root, *args):
+    return subprocess.check_output(["git", "-C", str(root), *args], text=True)
+
+
+def mutate(root, scenario, step):
+    """The edit made just before one request. `mixed` is mostly saves with some of everything."""
+    if scenario == "mixed":
+        scenario = ("save", "save", "save", "new_file", "save", "staged", "save", "new_dir", "unstage", "drop_dir")[step % 10]
+    path = root / SAVED[step % len(SAVED)]
+    if scenario in ("save", "staged"):
+        with path.open("a") as out:
+            out.write(f"# step {step}\n")
+    if scenario == "staged":
+        git(root, "add", SAVED[step % len(SAVED)])
+    elif scenario == "new_file":
+        (root / f"django/utils/bench_{step}.py").write_text(f"def bench_{step}(): pass\n")
+    elif scenario == "new_dir":
+        (root / f"django/bench_dir_{step}").mkdir()
+        (root / f"django/bench_dir_{step}/mod.py").write_text("def mod(): pass\n")
+    elif scenario == "unstage":
+        git(root, "reset", "-q")
+    elif scenario == "drop_dir":
+        for found in root.glob("django/bench_dir_*"):
+            (found / "mod.py").unlink()
+            found.rmdir()
+    elif scenario == "commit":
+        git(root, "-c", "user.name=bench", "-c", "user.email=bench@example.org",
+            "commit", "-q", "--allow-empty", "-m", "bench")
+
+
+def prepare(root, cache):
+    git(root, "reset", "-q", "--hard", DJANGO)
+    git(root, "clean", "-qfd", "-e", ".cache")
+    git(root, "config", "core.untrackedCache", "false" if cache == "off" else "true")
+    if cache != "enabled":
+        git(root, "update-index", "--untracked-cache" if cache == "primed" else "--no-untracked-cache")
+    if cache == "primed":
+        for _ in range(3):
+            time.sleep(1)  # directories must be older than the index to be cached
+            git(root, "status")
+
+
+def summary(times):
+    return {"median_ms": round(statistics.median(times), 2),
+            "p95_ms": round(sorted(times)[math.ceil(.95 * len(times)) - 1], 2)}
+
+
+def git_status(django, baseline, rounds, only):
+    rng = random.Random(42)
+    with tempfile.TemporaryDirectory() as temp:
+        temp = Path(temp).resolve()
+        roots = {key: temp / key / "django" for key in ("old", "new")}
+        for root in roots.values():
+            subprocess.run(["git", "clone", "-q", django.as_uri(), str(root)], check=True)
+        traces = {key: temp / f"{key}.trace" for key in roots}
+        report = {"revision": DJANGO, "rounds": rounds, "tokenizer": render.tokenizer_name(),
+                  "git": git(django, "version").strip(), "scenarios": []}
+        with server(baseline, roots["old"], env={"GIT_TRACE2": str(traces["old"])}) as old, \
+                server(HERE, roots["new"], "--git-status", env={"GIT_TRACE2": str(traces["new"])}) as new:
+            servers = {"old": old, "new": new}
+            for scenario, cache, relations in SCENARIOS:
+                if only and scenario not in only:
+                    continue
+                for key, root in roots.items():
+                    prepare(root, cache)
+                    servers[key]("smart_split", relations)  # absorb the reset's reindexing
+                times, tokens = {k: [] for k in roots}, {k: [] for k in roots}
+                repeats = {k: [] for k in roots}  # same request again: the tree stays dirty, nothing new to parse
+                full = dict.fromkeys(roots, 0)
+                same = exact = listed = 0
+                names = list(SITES)
+                for step in range(rounds * len(names)):
+                    name = names[step % len(names)]
+                    for root in roots.values():
+                        mutate(root, scenario, step)
+                    bodies = {}
+                    for key in rng.sample(list(roots), 2):
+                        offset = traces[key].stat().st_size
+                        start = time.perf_counter()
+                        text = servers[key](name, relations)
+                        times[key].append((time.perf_counter() - start) * 1000)
+                        with traces[key].open() as log:
+                            log.seek(offset)
+                            full[key] += any(" start " in line and " ls-files " in line for line in log)
+                        tokens[key].append(render.count_tokens(text))
+                        start = time.perf_counter()
+                        servers[key](name, relations)
+                        repeats[key].append((time.perf_counter() - start) * 1000)
+                        bodies[key] = text.partition("\n[index]")[0].replace(str(temp / key), "<root>")
+                        block = re.search(r"^## Callers .*?(?=^## |\Z)", text, re.M | re.S)
+                        found = set(re.findall(r"^### .*?  (django/[^:]+:\d+)", block[0], re.M)) if block else set()
+                        exact += SITES[name] == found
+                    same += bodies["old"] == bodies["new"]
+                    # Listing equivalence on both copies, so the extra reads warm them equally.
+                    for key, root in roots.items():
+                        listing = store.GitStatusListing()
+                        listing(root)
+                        matched = listing(root) == store.tracked_files(root)
+                        listed += matched and key == "new"
+                samples = rounds * len(names)
+                report["scenarios"].append({
+                    "scenario": scenario, "untracked_cache": cache, "relations": relations, "n": samples,
+                    **{key: {**summary(times[key]), "repeat": summary(repeats[key]),
+                             "mean_tokens": round(statistics.mean(tokens[key]), 1)} for key in roots},
+                    "fallback": f"{full['new']}/{samples}",
+                    "same_response": f"{same}/{samples}", "same_listing": f"{listed}/{samples}",
+                    "exact_callers": f"{exact}/{2 * samples}",
+                })
+                print(json.dumps(report["scenarios"][-1]), file=sys.stderr, flush=True)
+        print(json.dumps(report, indent=2))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("django", type=Path)
@@ -66,6 +188,9 @@ def main():
     parser.add_argument("--rounds", type=int, default=10)
     parser.add_argument("--listing", action="store_true",
                         help="compare map and relations on two versions supporting --relations")
+    parser.add_argument("--git-status", action="store_true",
+                        help="compare the baseline with `serve --git-status` on private clones, while editing them")
+    parser.add_argument("--only", action="append", help="with --git-status: run just this scenario (repeatable)")
     args = parser.parse_args()
     root = args.django.resolve()
     rev = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
@@ -73,6 +198,8 @@ def main():
         parser.error("Use Django 5.2.1 and at least one round")
     if not (args.baseline / "ctxmap/__main__.py").is_file():
         parser.error("Baseline package missing")
+    if args.git_status:
+        return git_status(root, args.baseline.resolve(), args.rounds, args.only)
     rng = random.Random(42)
     with server(args.baseline.resolve(), root) as old, server(HERE, root) as new:
         # rg returns lines only. Timing and cost omit interpretation and follow-up reads.

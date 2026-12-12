@@ -140,3 +140,83 @@ two. Relations already issued one. Its median was essentially unchanged
 and remained above 50 ms. Map P95 did not consistently improve. A separate
 Git trace showed 3,251 directories visited to discover untracked files.
 We kept that check on every request to reflect new files and ignore rules.
+
+## Git status listing
+
+`ctxmap serve --git-status` (see [the design](change-detection.md)) against
+main `3696fed`, over MCP stdio with long-lived servers. The script makes one
+private clone of the Django checkout per version and applies the same edit to
+both before each pair of requests, so neither server parses the other's work.
+The checkout you pass in is not modified.
+
+```sh
+mkdir "$work/baseline-3696fed"
+git archive 3696fed | tar -x -C "$work/baseline-3696fed"
+.venv/bin/python docs/bench_django.py "$work/django" "$work/baseline-3696fed" \
+  --git-status --rounds 10      # --only save --only mixed to run a subset
+```
+
+Scenarios, one edit per request:
+
+- **clean**: no edit. **save**: append a comment to one of four tracked files.
+- **new_file**: one more untracked file in an existing directory.
+- **new_dir**: one more untracked directory, kept. **staged**: save and `git add`.
+- **commit**: an empty commit, so every request reads the new commit's tree.
+- **mixed**: repeating cycle of ten edits: save, save, save, new file, save,
+  save and stage, save, new directory, unstage all, delete the directories.
+
+Cache states: `off` is `core.untrackedCache=false`; `enabled` sets it without
+ever writing the cache; `primed` writes it with three plain `git status` runs
+before the scenario. Nothing refreshes it afterwards, because the server uses
+`--no-optional-locks`. `git add` in the edits does rewrite the index.
+
+**first** is the request right after the edit, including re-indexing.
+**repeat** is the same request again: nothing new to parse, tree still dirty.
+Times are median / P95 in ms over 40 pairs per scenario, relations mode unless
+marked. Fallback counts the new server's first requests that ran `ls-files`.
+Tokens are the mean returned text, before / after.
+
+| Scenario | Cache | first before | first after | repeat before | repeat after | Fallback | Tokens |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| clean | off | 134 / 264 | 136 / 250 | 117 / 199 | 130 / 205 | 0/40 | 159 / 159 |
+| clean | enabled | 130 / 239 | 129 / 305 | 113 / 173 | 117 / 190 | 0/40 | 159 / 159 |
+| clean | primed | 109 / 216 | 48 / 145 | 104 / 171 | 47 / 79 | 0/40 | 159 / 159 |
+| clean, full focus | primed | 151 / 299 | 83 / 251 | 135 / 214 | 73 / 134 | 0/40 | 1228 / 1227 |
+| save | off | 1156 / 1780 | 1116 / 1854 | 124 / 168 | 135 / 186 | 0/40 | 159 / 159 |
+| save | primed | 1291 / 2402 | 1280 / 1956 | 134 / 177 | 55 / 130 | 0/40 | 159 / 159 |
+| new_file | off | 1357 / 3398 | 1429 / 2087 | 141 / 243 | 141 / 183 | 0/40 | 159 / 159 |
+| new_file | primed | 1977 / 5787 | 1798 / 5101 | 181 / 256 | 83 / 180 | 0/40 | 159 / 159 |
+| new_dir | off | 1471 / 2110 | 1594 / 2653 | 139 / 188 | 246 / 316 | 40/40 | 159 / 159 |
+| new_dir | primed | 1544 / 2311 | 1604 / 2732 | 161 / 214 | 186 / 301 | 40/40 | 159 / 159 |
+| staged | off | 1856 / 3352 | 2157 / 3729 | 189 / 375 | 335 / 523 | 40/40 | 159 / 159 |
+| staged | primed | 1400 / 3269 | 1501 / 2572 | 142 / 255 | 170 / 249 | 40/40 | 159 / 159 |
+| mixed | off | 1008 / 1679 | 1072 / 1522 | 108 / 156 | 148 / 214 | 16/40 | 159 / 159 |
+| mixed | primed | 1033 / 1494 | 990 / 1380 | 108 / 163 | 75 / 170 | 16/40 | 159 / 159 |
+| commit | off | 106 / 134 | 130 / 159 | 102 / 131 | 108 / 135 | 0/40 | 159 / 159 |
+| commit | primed | 106 / 134 | 66 / 101 | 102 / 125 | 45 / 71 | 0/40 | 159 / 159 |
+
+Correctness: in all 640 steps the two servers returned the same text (after
+removing the timing footer and each clone's path), and all 1,280 graded
+responses had the exact caller sets. After each step the status listing also
+equalled `ls-files`, in order, in all 640 checks.
+
+What this shows:
+
+- With a warm untracked cache and nothing staged or newly nested, a request
+  with nothing to re-index dropped from about 104-181 ms to 45-83 ms.
+- The request that follows a save did not get reliably faster. It takes
+  1-2 s, mostly outside file listing (it was as slow before), and the saving
+  is lost in that.
+- Without a warm cache there is no gain. A new untracked directory or a staged
+  change makes every request run both commands: repeats were 19-77% slower.
+
+So the flag stays **off by default**. It suits reading a repository that has a
+warm untracked cache and rarely holds staged or new untracked directories.
+
+Limits: one macOS host under load (load average 14-20, including Spotlight),
+one repository, synthetic edits, Git 2.54.0, P95 is the 38th of 40 samples.
+Both servers ran with `GIT_TRACE2` to count commands. Server startup, the
+first listing for a root (always `ls-files`), network filesystems, fsmonitor,
+clean filters such as LFS and an index left stale by a large checkout were not
+measured. The 50 ms figure is a hope, not a bound: full focus and every P95
+in the table's first-request columns are above it.
