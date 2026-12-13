@@ -27,7 +27,8 @@ WORK = Path(os.environ.get("AB_WORK", "ab-work")).resolve()
 ENV = Path(os.environ.get("AB_ENV", "/private/tmp/abx-env"))
 RUNS = Path("/private/tmp/abx-run")
 MODEL, EFFORT = "claude-sonnet-5-5", "medium"
-TIMEOUT_S, MAX_TURNS, SEED, REPS = 600, 40, 42, 2
+TIMEOUT_S, MAX_TURNS, SEED, REPS = 900, 40, 42, 2
+LOAD_MAX, LOAD_WAIT_S = 8, 1800  # a pair starts only on a quiet enough machine
 QUOTA_STOP = 0.85  # pause before a pair when the five-hour window is this full
 CTXMAP_NUDGE = (
     "A ctxmap MCP server is available. For your first code exploration, use at least one of its "
@@ -331,6 +332,14 @@ def preflight():
         print(cond, round(seconds), timed_out, len(patch), json.dumps(m))
 
 
+def wait_for_quiet():
+    deadline = time.monotonic() + LOAD_WAIT_S
+    while os.getloadavg()[0] > LOAD_MAX:
+        if time.monotonic() > deadline:
+            sys.exit(f"load stayed above {LOAD_MAX}; rerun later (finished pairs are kept)")
+        time.sleep(30)
+
+
 def run():
     by_id = {t["id"]: t for t in tasks()}
     plan = schedule(list(by_id))
@@ -343,10 +352,12 @@ def run():
             continue
         if quota > QUOTA_STOP:
             sys.exit(f"five-hour quota at {quota:.0%}; rerun after it resets")
+        wait_for_quiet()
         records = []
         for step in (first, second):
             task = by_id[step["task"]]
             run_id = secrets.token_hex(6)
+            load = round(os.getloadavg()[0], 1)
             seconds, timed_out, patch, m = execute(task, step["cond"], run_id, prompt_for(task), port)
             quota = m["quota"] or quota
             if m["overage"]:
@@ -356,7 +367,8 @@ def run():
                          "the whole pair is discarded, rerun")
             (WORK / "patches").mkdir(exist_ok=True)
             (WORK / "patches" / f"{run_id}.diff").write_bytes(patch)
-            records.append(step | {"run": run_id, "seconds": round(seconds, 1), "timed_out": timed_out} | m)
+            records.append(step | {"run": run_id, "seconds": round(seconds, 1), "timed_out": timed_out,
+                                   "load_start": load, "load_end": round(os.getloadavg()[0], 1)} | m)
             print(step["pair"], step["cond"], run_id, round(seconds), m["end"], m["tools"], quota, flush=True)
         with done_file.open("a") as out:
             out.writelines(json.dumps(r) + "\n" for r in records)

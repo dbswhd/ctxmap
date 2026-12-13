@@ -20,7 +20,7 @@
 ### 고정값
 
 - 에이전트: Claude Code 2.1.346, `claude-sonnet-5-5`, effort `medium`, 기본 시스템 지시.
-- 상한: 실행당 600초, 40턴. MCP 도구는 처음부터 전부 로드(`ENABLE_TOOL_SEARCH=false`)해 정의 비용을 B에 포함한다.
+- 상한: 실행당 900초, 40턴. MCP 도구는 처음부터 전부 로드(`ENABLE_TOOL_SEARCH=false`)해 정의 비용을 B에 포함한다.
 - 환경: macOS, Python 3.13.9. Django 과제는 `asgiref 3.13.0`, `sqlparse 0.6.1`. click 과제는 `pytest 9.2.0`, `typing_extensions 4.16.0`과 버전 메타데이터만 있는 가짜 `click-8.0.0.dist-info`(기존 테스트가 요구, 소스 없음). 대상 코드는 `PYTHONPATH`로 스냅샷에서 import한다.
 
 ### 과제
@@ -53,7 +53,7 @@
 
 ### 채점과 제외
 
-- **1차 성공**: 600초·40턴 안에 정상 종료 + 채점 통과 + 테스트 약화 없음 + (A) ctxmap 언급 없음.
+- **1차 성공**: 900초·40턴 안에 정상 종료 + 채점 통과 + 테스트 약화 없음 + (A) ctxmap 언급 없음.
 - 채점: 부모의 새 스냅샷에 에이전트 패치를 적용하고 `tests/`와 `pyproject.toml`을 원본으로 되돌린 뒤 수정 커밋의 테스트를 덮어써 채점 명령을 실행한다. 채점기는 과제와 불투명 run id만 본다. 조건은 채점 뒤에 결합한다.
 - 테스트 약화: 패치가 skip/xfail을 추가하거나 `test_` 함수를 없앤 경우.
 - 시간초과·턴 상한·오답·실행 중 도구 장애는 실패다.
@@ -62,6 +62,8 @@
 
 ### 분석
 
+주 지표는 **성공 수와 토큰**이다. 경과시간은 참고치다. 실행 기기(8코어, 8GB)가 다른 작업으로 바빠 시간 차이를 조건 차이로 읽을 수 없다.
+
 1. 성공 수와 A만/B만 성공한 쌍.
 2. 양쪽이 성공한 쌍의 시간·토큰·출력 토큰·도구 수 차이(B−A). 과제 안에서 반복을 평균하고 과제를 같은 가중치로 중앙값과 승·무·패를 낸다.
 3. 실패 비용까지 포함한 조건별 총 시간/성공, 총 토큰/성공.
@@ -69,10 +71,18 @@
 
 토큰은 CLI 최종 `modelUsage`(제공자 usage)를 쓴다. 총 토큰 = 입력 + 출력 + 캐시 읽기 + 캐시 쓰기이며 추론 토큰은 출력에 포함되므로 더하지 않는다. 경과시간은 프로세스 시작부터 종료까지(MCP 색인·테스트 포함, 채점 제외).
 
+## 채점 실행 전 변경 (2026-12-13)
+
+결과를 하나도 보기 전에 사용자 결정으로 바꿨다. 사전 점검 시 load average가 14~23이었다.
+
+- 시간을 참고 지표로 내렸다.
+- 실행 상한을 600초에서 900초로 늘렸다.
+- 1분 load가 8 이하일 때만 쌍을 시작한다(최대 30분 대기 후 중단, 재실행하면 이어 감). 실행별 시작·종료 load를 기록한다.
+
 ## 재현
 
 ```sh
-export AB_WORK=$PWD/ab-work AB_ENV=/private/tmp/abx-env   # AB_WORK는 피험 에이전트가 못 읽는다
+export AB_WORK=$HOME/.cache/ctxmap-ab AB_ENV=/private/tmp/abx-env   # AB_WORK는 피험 에이전트가 못 읽는다
 git clone --filter=blob:none https://github.com/django/django.git $AB_WORK/django
 git clone https://github.com/pallets/click.git $AB_WORK/click
 # AB_ENV/{django,click}: 위 버전의 venv, AB_ENV/ctxmap: `git archive 2a98cce`를 ".[tokens,rg]"로 설치한 venv
