@@ -336,7 +336,7 @@ def wait_for_quiet():
     deadline = time.monotonic() + LOAD_WAIT_S
     while os.getloadavg()[0] > LOAD_MAX:
         if time.monotonic() > deadline:
-            sys.exit(f"load stayed above {LOAD_MAX}; rerun later (finished pairs are kept)")
+            return  # time is only a reference metric, so go on and let the load columns show it
         time.sleep(30)
 
 
