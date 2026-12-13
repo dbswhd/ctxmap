@@ -384,3 +384,139 @@ const flush = () => new Promise(setImmediate);
   assert.match(elements["#pack"].innerHTML, /current focus/);
 })();
 """, text=True, timeout=10)
+
+
+# ---------- 최근 커밋의 변경 심볼 ----------
+
+def commit(root: Path, message: str = "next") -> str:
+    subprocess.run(["git", "-C", str(root), "add", "-A"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), "-c", "user.email=t@t", "-c", "user.name=t",
+                    "commit", "-qm", message], check=True, capture_output=True)
+    return subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+def reindex(root: Path) -> None:
+    with closing(store.connect(root)) as conn:
+        store.update(root, conn)
+
+
+TWO = "def alpha():\n    return 1\n\n\ndef beta():\n    return 2\n"
+CALLS = ("from app.two import alpha, beta\n\n\ndef use_alpha():\n    return alpha()\n\n\n"
+         "def use_beta():\n    return beta()\n")
+TESTS = ("from app.two import alpha, beta\n\n\ndef test_alpha():\n    assert alpha()\n\n\n"
+         "def test_beta():\n    assert beta()\n")
+
+
+def two_repo(tmp_path: Path) -> Path:
+    return build_repo(tmp_path / "two", {"app/two.py": TWO, "app/use.py": CALLS, "tests/test_two.py": TESTS})
+
+
+def symbols_of(found: dict) -> list[tuple]:
+    return [(f["path"], s["qualname"], s["change"], s["id"] is not None) for f in found["files"] for s in f["symbols"]]
+
+
+def test_changes_links_only_the_edited_function_to_its_callers_and_tests(tmp_path):
+    root = two_repo(tmp_path)
+    base = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], check=True,
+                          capture_output=True, text=True).stdout.strip()
+    write(root, "app/two.py", TWO.replace("return 2", "return 3"))
+    head = commit(root)
+    reindex(root)
+    srv = ui.make_server(root, "127.0.0.1", 0)
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        _, found = get_json(srv, "/api/pack?repo=two&view=changes")
+        assert (found["head"], found["base"]) == (head, base)
+        assert symbols_of(found) == [("app/two.py", "beta", "changed", True)]
+        assert found["web"] is None and found["stale"] == []
+        sym = found["files"][0]["symbols"][0]
+        _, data = get_json(srv, f"/api/graph?repo=two&max_nodes=4&pin={sym['id']}")
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=5)
+    beta = next(n for n in data["nodes"] if n["id"] == sym["id"])
+    # 호출자에는 테스트 함수도 든다(화면은 "관련 테스트"로 갈라 보인다). alpha 쪽은 하나도 안 온다
+    assert [(c["name"], c["file"], c["line"]) for c in beta["callers"]] == [
+        ("use_beta", "app/use.py", 8), ("test_beta", "tests/test_two.py", 8)]
+    assert [(t["name"], t["file"]) for t in beta["tests"]] == [("test_beta", "tests/test_two.py")]
+
+
+def test_changes_never_links_removed_renamed_or_stale_symbols(tmp_path):
+    root = two_repo(tmp_path)
+    write(root, "app/two.py", "def alpha():\n    return 1\n\n\ndef gamma():\n    return 2\n")
+    write(root, "notes.go", "package x\n")
+    commit(root)
+    reindex(root)
+    found = ui.changes(root)
+    assert symbols_of(found) == [("app/two.py", "gamma", "added", True), ("app/two.py", "beta", "removed", False)]
+    assert next(f for f in found["files"] if f["path"] == "notes.go")["note"] == "unsupported"
+
+    write(root, "app/two.py", "def alpha():\n    return 10\n\n\ndef gamma():\n    return 2\n")  # HEAD와 다른 작업 트리
+    reindex(root)
+    found = ui.changes(root)
+    two = next(f for f in found["files"] if f["path"] == "app/two.py")
+    assert two["note"] == "stale" and "app/two.py" in found["stale"]
+    assert all(s["id"] is None for s in two["symbols"])
+
+
+def test_changes_covers_first_commit_renamed_file_and_pure_deletion(tmp_path):
+    root = build_repo(tmp_path / "one", {"a.py": "def f():\n    x = 1\n    return 2\n"})
+    first = ui.changes(root)
+    assert first["base"] is None and symbols_of(first) == [("a.py", "f", "added", True)]
+
+    write(root, "a.py", "def f():\n    return 2\n")  # 본문 안에서 지우기만 해도 그 함수가 바뀐 것
+    commit(root)
+    assert symbols_of(ui.changes(root))[0][1:3] == ("f", "changed")
+
+    subprocess.run(["git", "-C", str(root), "mv", "a.py", "b.py"], check=True, capture_output=True)
+    commit(root)
+    renamed = ui.changes(root)["files"][0]
+    assert (renamed["old_path"], renamed["path"], renamed["symbols"]) == ("a.py", "b.py", [])
+
+
+def test_changes_links_to_github_only_for_commits_origin_already_has(tmp_path):
+    root = two_repo(tmp_path)
+    git = lambda *a: subprocess.run(["git", "-C", str(root), *a], check=True, capture_output=True)
+    git("remote", "add", "origin", "https://user:s3cret@github.com/o/r.git")
+    found = ui.changes(root)
+    assert found["web"] is None and found["unpushed"]
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    found = ui.changes(root)
+    assert found["web"] == "https://github.com/o/r" and "s3cret" not in json.dumps(found)
+    git("remote", "set-url", "origin", "https://example.com/o/r.git")
+    assert ui.changes(root)["web"] is None
+
+
+def test_changes_outside_git_says_so(tmp_path):
+    assert ui.changes(tmp_path) == {"available": False, "reason": "git"}
+
+
+def test_changes_ambiguous_name_and_readonly(tmp_path):
+    root = build_repo(tmp_path / "ambig", {
+        "a.py": "def run():\n    return 1\n",
+        "b.py": "def run():\n    return 2\n",
+        "use_b.py": "from b import run\n\ndef call_b():\n    return run()\n",
+        "tests/test_b.py": "from b import run\n\ndef test_b():\n    assert run() == 3\n",
+    })
+    write(root, "a.py", "def run():\n    return 3\n")
+    commit(root)
+    reindex(root)
+
+    db_file = ui.db_path(root)
+    git_index = root / ".git" / "index"
+    before_db = (db_file.stat().st_mtime_ns, db_file.read_bytes())
+    before_git = (git_index.stat().st_mtime_ns, git_index.read_bytes())
+
+    found = ui.changes(root)
+    assert symbols_of(found) == [("a.py", "run", "changed", True)]
+    sym_id = found["files"][0]["symbols"][0]["id"]
+    data = ui.graph(root, max_nodes=4, pin={sym_id})
+    node = next(n for n in data["nodes"] if n["id"] == sym_id)
+    assert node["file"] == "a.py"
+    assert ui.pack(root, "run")["resolved"] == {"file": "b.py", "line": 1}
+
+    assert (db_file.stat().st_mtime_ns, db_file.read_bytes()) == before_db
+    assert (git_index.stat().st_mtime_ns, git_index.read_bytes()) == before_git

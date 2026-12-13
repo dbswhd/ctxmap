@@ -365,6 +365,8 @@ python samples/make_samples.py               # regenerate samples/ from a throwa
 python docs/make_preview.py --root .         # regenerate the two images above
 ```
 
+**최근 커밋** (the header button) lists what HEAD changed against its first parent: each changed, added, removed or renamed function with `file:line`. Picking one selects its node, spotlights it, and lists its callers and related tests above the focus pack; a second press returns to the map. It only reads git and the index (no fetch, no re-index). Which lines changed comes from git; callers and tests are name-based guesses, and an empty list does not mean nothing is affected. A symbol is left unlinked, with the reason shown, when the file differs from HEAD or from the index, the language is not supported, or the symbol was removed or renamed. With a `github.com` origin that already holds the commit, locations link to that fixed SHA. It is served by the existing routes (`/api/pack?...&view=changes`, `/api/graph?...&pin=<ids>`), so a front end that relays them needs no change.
+
 `docs/make_preview.py` draws the pictures from `ctxmap.ui.graph()` with the viewer's own force simulation, label and arrowhead rules, and palette, so they can be reproduced from the index without a browser.
 
 ```

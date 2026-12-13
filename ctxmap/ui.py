@@ -23,6 +23,7 @@ import json
 import os
 import re
 import sqlite3
+import subprocess
 import sys
 import threading
 import webbrowser
@@ -41,6 +42,8 @@ NEIGHBOURS = 6  # callers / callees / tests carried to the inspector
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
 MAP_BUDGET, FOCUS_BUDGET = 1200, 1800  # `ctxmap map` / `ctxmap focus`의 기본 예산과 같게
+PINNED_NEIGHBOURS = 50  # 변경 심볼은 영향 확인이 목적이라 더 길게 싣는다
+MAX_CHANGED_FILES = 100
 STATIC_DIR = Path(__file__).resolve().parent / "ui_static"
 STATIC_TYPES = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8"}
 
@@ -210,7 +213,8 @@ def _alias_edges(conn) -> list[tuple[int, int, str, int]]:
 
 
 def _pick(by_id: dict[int, dict], rank: list[dict], degree: dict[int, int],
-          adjacency: dict[int, set[int]], modified: set[str], max_nodes: int) -> list[dict]:
+          adjacency: dict[int, set[int]], modified: set[str], max_nodes: int,
+          pin: set[int] = frozenset()) -> list[dict]:
     """허브(연결이 많은 심볼)와 수정 중 파일 심볼을 씨앗으로, 이웃을 넓혀 max_nodes까지 고른다.
 
     씨앗만 남기면 그래프가 점 구름처럼 흩어지므로, 고른 노드의 이웃부터 차례로 데려온다.
@@ -223,6 +227,9 @@ def _pick(by_id: dict[int, dict], rank: list[dict], degree: dict[int, int],
         picked[sym["id"]] = sym
         return True
 
+    for sym in rank:  # 화면이 요청한 심볼(최근 커밋의 변경 심볼)은 반드시 싣는다
+        if sym["id"] in pin and len(picked) < max_nodes:
+            take(sym)
     if modified:  # 수정 중인 파일의 심볼이 먼저
         for sym in rank:
             if len(picked) >= max_nodes:
@@ -256,7 +263,8 @@ def empty_graph(root: Path, reason: str) -> dict:
                       "total_symbols": 0, "truncated": False}}
 
 
-def graph(root, max_nodes: int = MAX_NODES, modified: set[str] | None = None) -> dict:
+def graph(root, max_nodes: int = MAX_NODES, modified: set[str] | None = None,
+          pin: set[int] = frozenset()) -> dict:
     """한 레포의 노드·선·스포트라이트용 이웃 목록. 색인이 없으면 available=False."""
     root = Path(root)
     db = db_path(root)
@@ -304,7 +312,7 @@ def graph(root, max_nodes: int = MAX_NODES, modified: set[str] | None = None) ->
         adjacency.setdefault(dst_id, set()).add(src_id)
 
     rank = sorted(syms, key=lambda s: (-degree[s["id"]], s["kind"] == "module", s["file"], s["start_line"]))
-    picked = _pick(by_id, rank, degree, adjacency, modified, max(1, max_nodes))
+    picked = _pick(by_id, rank, degree, adjacency, modified, max(1, max_nodes), pin)
     index = {s["id"]: i for i, s in enumerate(picked)}
 
     def brief(sym_id: int) -> dict:
@@ -326,13 +334,14 @@ def graph(root, max_nodes: int = MAX_NODES, modified: set[str] | None = None) ->
         callers = uniq([brief(i) for i, k, _ in in_edges.get(s["id"], ()) if k in ("calls", "imports", "inherits")])
         downstream = uniq([brief(i) for i, k, _ in out_edges.get(s["id"], ()) if k in ("calls", "imports", "inherits")])
         tests = uniq([brief(i) for i, k, _ in in_edges.get(s["id"], ()) if k == "tests"])
+        cap = PINNED_NEIGHBOURS if s["id"] in pin else NEIGHBOURS
         nodes.append({
             "id": s["id"], "name": s["name"], "qualname": s["qualname"], "kind": s["kind"],
             "file": s["file"], "line": s["start_line"], "end_line": s["end_line"], "sig": s["sig"],
             "degree": degree[s["id"]], "in": len(in_edges.get(s["id"], ())),
             "modified": s["file"] in modified, "module": s["file"].rsplit(".", 1)[0],
-            "callers": callers[:NEIGHBOURS], "downstream": downstream[:NEIGHBOURS],
-            "tests": tests[:NEIGHBOURS], "caller_count": len(callers), "downstream_count": len(downstream),
+            "callers": callers[:cap], "downstream": downstream[:cap],
+            "tests": tests[:cap], "caller_count": len(callers), "downstream_count": len(downstream),
             "test_count": len(tests),
         })
 
@@ -397,6 +406,164 @@ def _resolved(payload: dict) -> dict | None:
     return {"file": m.group(1), "line": int(m.group(2))} if m else None
 
 
+# ---------- 최근 커밋의 변경 심볼 ----------
+
+def _git(root: Path, *args: str) -> str | None:
+    """실패를 빈 출력과 구분한다(`gitx._run`은 둘 다 ""라 '변경 없음'으로 읽힐 수 있다)."""
+    try:
+        out = subprocess.run(["git", "--no-optional-locks", "--literal-pathspecs", "-C", str(root), *args],
+                             capture_output=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout.decode("utf-8", "replace") if out.returncode == 0 else None
+
+
+def _github(url: str) -> str | None:
+    """GitHub origin만 `https://github.com/owner/repo`로 다시 만든다(주소에 섞인 토큰은 버린다)."""
+    m = re.fullmatch(r"(?:https://(?:[^/@]+@)?github\.com/|git@github\.com:|ssh://git@github\.com/)"
+                     r"([\w.-]+)/([\w.-]+?)(?:\.git)?/?", url.strip())
+    return f"https://github.com/{m[1]}/{m[2]}" if m else None
+
+
+def _symbols_at(root: Path, rev: str, path: str) -> tuple[list, list[str]] | None:
+    """그 커밋의 파일에서 (심볼, 줄). 못 읽거나 못 풀면 None."""
+    text = _git(root, "cat-file", "blob", f"{rev}:./{path}")
+    if text is None:
+        return None
+    try:
+        symbols, _ = langs.extract(text.encode(), langs.detect_lang(path), path)
+    except Exception:
+        return None
+    return [s for s in symbols if s.kind != "module"], text.splitlines()
+
+
+def _touched(root: Path, base: str, head: str, paths: list[str], symbols: list, lines: list[str]):
+    """head 쪽에서 바뀐 줄을 품은 가장 안쪽 심볼들과, 어느 심볼에도 안 든 변경이 있는지."""
+    patch = _git(root, "diff", "--relative", "-M", "--no-color", "--no-ext-diff", "--no-textconv",
+                 "--unified=0", base, head, "--", *paths)
+    if patch is None:
+        return None
+    hit, outside = {}, False
+    for start, count in re.findall(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@", patch, re.M):
+        start, count = int(start), int(count or 1)
+        # 지우기만 한 덩어리는 start 줄과 그 다음 줄 사이다: 두 줄을 다 품은 심볼만 바뀐 것
+        spans = [(n, n) for n in range(start, start + count)] if count else [(start, start + 1)]
+        for first, last in spans:
+            owners = [s for s in symbols if s.start_line <= first and s.end_line >= last]
+            if owners:
+                sym = min(owners, key=lambda s: s.end_line - s.start_line)
+                hit[(sym.qualname, sym.start_line)] = sym
+            elif not count or lines[first - 1].strip():
+                outside = True
+    return sorted(hit.values(), key=lambda s: s.start_line), outside
+
+
+def _stale_files(conn, root: Path) -> set[str]:
+    """색인한 뒤 내용이 달라진(또는 사라진) 파일. 이 파일들의 줄·선은 믿지 않는다."""
+    stale = set()
+    for row in conn.execute("SELECT path, mtime_ns, size FROM files"):
+        try:
+            st = (root / row["path"]).stat()
+        except OSError:
+            stale.add(row["path"])
+            continue
+        if (st.st_mtime_ns, st.st_size) != (row["mtime_ns"], row["size"]):
+            stale.add(row["path"])
+    return stale
+
+
+def changes(root) -> dict:
+    """HEAD 한 건을 첫 부모와 비교한 변경 심볼. git과 색인을 읽기만 한다."""
+    root = Path(root)
+    commit = _git(root, "cat-file", "commit", "HEAD")
+    head = (_git(root, "rev-parse", "HEAD") or "").strip()
+    if commit is None or not head:
+        return {"available": False, "reason": "git"}
+    header, _, message = commit.partition("\n\n")
+    if re.search(r"^parent ", header, re.M):
+        base = (_git(root, "rev-parse", "--verify", "HEAD^1") or "").strip()
+        if not base:
+            return {"available": False, "reason": "no-base"}  # shallow: 전부 새 파일로 보이게 하지 않는다
+        diff_base = base
+    else:
+        base, diff_base = None, (_git(root, "hash-object", "-t", "tree", os.devnull) or "").strip()
+    raw = _git(root, "diff", "--relative", "-M", "--name-status", "-z", diff_base, head)
+    if raw is None:
+        return {"available": False, "reason": "git"}
+
+    fields, entries = iter(raw.split("\0")), []
+    for status in fields:
+        if status:
+            old = next(fields)
+            entries.append((status[0], old, next(fields) if status[0] in "RC" else old))
+
+    conn, stale, indexed = None, set(), db_path(root).is_file()
+    if indexed:
+        try:
+            conn = _connect(db_path(root))
+            stale = _stale_files(conn, root)
+        except sqlite3.Error:
+            conn, indexed = None, False
+    prefix = (_git(root, "rev-parse", "--show-prefix") or "").strip()
+    # HEAD와 다른 작업 트리: 색인이 최신이어도 HEAD의 줄이 아니다 (git status는 저장소 최상위 기준 경로를 준다)
+    stale |= {p[len(prefix):] for p in modified_files(root) if p.startswith(prefix)}
+
+    files = []
+    try:
+        for status, old, path in entries[:MAX_CHANGED_FILES]:
+            item = {"path": path, "old_path": old if old != path else None, "status": status,
+                    "note": "", "symbols": [], "outside": False}
+            files.append(item)
+            if not langs.detect_lang(path) or (status != "A" and not langs.detect_lang(old)):
+                item["note"] = "unsupported"
+                continue
+            new = None if status == "D" else _symbols_at(root, head, path)
+            before = None if status == "A" else _symbols_at(root, diff_base, old)
+            if (status != "D" and new is None) or (status != "A" and before is None):
+                item["note"] = "unreadable"
+                continue
+            names = {s.qualname for s in new[0]} if new else set()
+            old_names = {s.qualname for s in before[0]} if before else set()
+            if new:
+                touched = _touched(root, diff_base, head, [old, path], *new)
+                if touched is None:
+                    item["note"] = "unreadable"
+                    continue
+                item["outside"] = touched[1]
+                if not indexed:
+                    item["note"] = "no-index"
+                elif path in stale:
+                    item["note"] = "stale"
+                for sym in touched[0]:
+                    row = None
+                    if not item["note"]:
+                        row = conn.execute(
+                            "SELECT id FROM symbols WHERE file=? AND qualname=? AND start_line=? AND kind<>'module'",
+                            (path, sym.qualname, sym.start_line)).fetchone()
+                    item["symbols"].append({
+                        "name": sym.name, "qualname": sym.qualname, "line": sym.start_line,
+                        "end_line": sym.end_line, "id": row["id"] if row else None,
+                        "change": "changed" if sym.qualname in old_names else "added",
+                    })
+            for sym in before[0] if before else ():  # 지워졌거나 이름이 바뀐 것: 지금 노드에 잇지 않는다
+                if sym.qualname not in names:
+                    item["symbols"].append({"name": sym.name, "qualname": sym.qualname, "line": sym.start_line,
+                                            "end_line": sym.end_line, "id": None, "change": "removed"})
+    finally:
+        if conn is not None:
+            conn.close()
+
+    origin = _github(_git(root, "remote", "get-url", "origin") or "")
+    pushed = bool(origin and _git(root, "for-each-ref", "--count=1", "--contains", head, "refs/remotes/origin"))
+    return {
+        "available": True, "head": head, "base": base, "subject": message.split("\n", 1)[0],
+        "files": files, "total_files": len(entries), "indexed": indexed, "stale": sorted(stale),
+        # 고정 SHA 링크: 로컬 기록에서 origin에 있다고 확인된 커밋만(fetch하지 않는다)
+        "web": origin if pushed else None, "prefix": prefix,
+        "unpushed": bool(origin) and not pushed,
+    }
+
+
 # ---------- 화면 ----------
 
 def render_page() -> bytes:
@@ -414,6 +581,7 @@ def render_page() -> bytes:
 <b class="mark">ctxmap</b>
 <select id="repo" aria-label="레포"></select>
 <input id="q" type="search" placeholder="심볼 이름 + Enter" aria-label="심볼 찾기" autocomplete="off" spellcheck="false">
+<button type="button" id="recent">최근 커밋</button>
 </header>
 <canvas id="graph" aria-label="심볼 그래프. 노드를 누르면 그 심볼의 focus 팩이 오른쪽에 나온다"></canvas>
 <ul id="key" aria-label="노드 색: 파일" hidden></ul><p class="hint" id="hint">불러오는 중…</p>
@@ -481,7 +649,8 @@ class _Handler(BaseHTTPRequestHandler):
         except ValueError:
             max_nodes = MAX_NODES
         root = Path(repo["path"])
-        payload = graph(root, max(4, min(400, max_nodes)), modified_files(root))
+        pin = {int(i) for i in (query.get("pin") or [""])[0].split(",") if i.isdecimal()}
+        payload = graph(root, max(4, min(400, max_nodes)), modified_files(root), pin)
         payload.update(repo=repo["name"], display=repo["display"])
         return self._json(payload)
 
@@ -490,6 +659,8 @@ class _Handler(BaseHTTPRequestHandler):
         repo = next((r for r in discover(self.server.root) if r["name"] == wanted), None)
         if repo is None:
             return self._json({"available": False, "reason": "unknown"})
+        if (query.get("view") or [""])[0] == "changes":  # 앞단 중계가 아는 경로가 세 개뿐이라 pack에 싣는다
+            return self._json(changes(Path(repo["path"])))
         return self._json(pack(Path(repo["path"]), (query.get("target") or [""])[0].strip()))
 
     def _json(self, data, status: int = 200):

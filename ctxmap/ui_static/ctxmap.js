@@ -17,6 +17,7 @@
     selected: null, hovered: null, matches: new Set(), cursor: -1,
     sim: { alpha: 0, running: false }, drag: null, notice: "",
     size: { w: 0, h: 0, dpr: 1 },
+    changes: null,  // 최근 커밋 목록을 연 동안만 있다
   };
   let graphRequest = 0;
   let packRequest = 0;
@@ -62,6 +63,7 @@
   async function load(name) {
     const request = ++graphRequest;
     ++packRequest;
+    state.changes = null;
     state.repo = name;
     showEmpty("불러오는 중…");
     try { localStorage.setItem("ctxmap.ui.repo", name); } catch (_) { /* 저장 못 해도 그냥 연다 */ }
@@ -425,9 +427,13 @@
   }
 
   async function showPack() {
-    if (!state.data) return;
+    if (!state.data) {
+      if (state.changes) $("#pack").innerHTML = renderChanges(state.changes);
+      return;
+    }
     const request = ++packRequest;
     const node = state.selected;
+    if (!node && state.changes) { $("#pack").innerHTML = renderChanges(state.changes); return; }
     // 모듈 노드는 그 파일의 팩, 심볼 노드는 그 심볼의 팩, 고른 것이 없으면 레포 지도
     const target = !node ? "" : node.kind === "module" ? node.file : node.name;
     const panel = $("#pack");
@@ -439,7 +445,105 @@
       pack = { available: false };
     }
     if (request !== packRequest) return;
-    panel.innerHTML = renderPack(pack, node);
+    panel.innerHTML = (state.changes ? (state.changes.available ? impact(node) : `<p class="back"><button type="button" data-back>← 변경 목록</button></p>`) : "") + renderPack(pack, node);
+  }
+
+  /* ---------- 최근 커밋 ---------- */
+
+  const CHANGE = { changed: "바뀜", added: "새로 생김", removed: "삭제 또는 이름 변경" };
+  const NOTE = {
+    unsupported: "지원 밖 파일입니다. 심볼과 영향을 판단하지 않았습니다.",
+    unreadable: "내용을 읽지 못했습니다. 영향을 판단하지 않았습니다.",
+    stale: "색인이 HEAD의 내용과 다릅니다. 호출자를 잇지 않았습니다.",
+    "no-index": "색인이 없어 호출자를 잇지 않았습니다.",
+  };
+
+  /* 파일:행. 로컬 파일이 그 커밋과 같고 origin에 그 커밋이 있을 때만 고정 SHA 링크 */
+  function source(path, line, sha, label) {
+    const c = state.changes;
+    const text = `<code>${esc(label || path)}:${line}</code>`;
+    if (!sha || !c?.web || (sha === c.head && c.stale.includes(path))) return text;
+    const url = `${c.web}/blob/${sha}/${(c.prefix + path).split("/").map(encodeURIComponent).join("/")}#L${line}`;
+    return `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${text}</a>`;
+  }
+
+  function renderChanges(c) {
+    if (!c.available) {
+      const why = c.reason === "no-base" ? "기준(첫 부모) 커밋이 로컬에 없어 비교하지 않았습니다." : "git 기록을 읽지 못했습니다.";
+      return `<p class="empty">${why}</p>`;
+    }
+    const files = c.files.map((f) => {
+      const rows = f.symbols.map((s) => {
+        const removed = s.change === "removed";
+        const path = removed ? f.old_path || f.path : f.path;
+        const name = s.id == null ? `<b>${esc(s.qualname)}</b>`
+          : `<button type="button" data-sym="${s.id}">${esc(s.qualname)}</button>`;
+        const why = removed ? "지금 색인의 노드에 잇지 않습니다. 남은 호출자가 있는지는 확인하지 않았습니다."
+          : s.id == null && !f.note ? "색인에서 같은 정의를 찾지 못했습니다." : "";
+        return `<li>${name} <span>${CHANGE[s.change]}</span><br>${source(path, s.line, removed ? c.base : c.head)}`
+          + (why ? `<p>${why}</p>` : "") + `</li>`;
+      }).join("");
+      const notes = [NOTE[f.note], f.outside ? "심볼 밖의 줄도 바뀌었습니다(import·상수 등). 그 영향은 판단하지 않았습니다." : "",
+        !f.note && !rows && !f.outside ? "바뀐 심볼을 찾지 못했습니다. 영향이 없다는 뜻은 아닙니다." : ""]
+        .filter(Boolean).map((t) => `<p>${t}</p>`).join("");
+      return `<section><h2>${esc(f.old_path ? `${f.old_path} → ${f.path}` : f.path)} <span>${esc(f.status)}</span></h2>${notes}<ul>${rows}</ul></section>`;
+    }).join("");
+    return `<div class="head"><p class="what">최근 커밋 한 건</p><h1 class="title">${esc(c.subject)}</h1>`
+      + `<p class="loc">HEAD <code title="${c.head}">${c.head.slice(0, 10)}</code> · 기준 `
+      + (c.base ? `<code title="${c.base}">${c.base.slice(0, 10)}</code> (첫 부모)` : "없음 (첫 커밋, 빈 트리와 비교)") + `</p>`
+      + (c.unpushed ? `<p class="why">origin에 올라간 커밋인지 로컬 기록에서 확인되지 않아 링크를 달지 않았습니다.</p>` : "")
+      + (c.stale.length ? `<p class="why">색인 또는 작업 트리가 HEAD와 다른 파일 ${fmt(c.stale.length)}개: 호출자·테스트 목록이 그만큼 어긋날 수 있습니다.</p>` : "")
+      + (c.total_files > c.files.length ? `<p class="why">파일 ${fmt(c.total_files)}개 중 ${fmt(c.files.length)}개만 살폈습니다.</p>` : "")
+      + `</div><div class="changes">${files || '<p class="empty">바뀐 파일이 없습니다.</p>'}</div>`;
+  }
+
+  function impact(node) {
+    const back = `<p class="back"><button type="button" data-back>← 변경 목록</button></p>`;
+    if (!node) return back;
+    const list = (title, rows, total) => `<h2>${title} ${fmt(total)}</h2>` + (rows.length
+      ? `<ul>${rows.map((r) => `<li><b>${esc(r.name)}</b><br>${source(r.file, r.line, state.changes.head)}</li>`).join("")}</ul>`
+      : `<p>연결된 것을 찾지 못했습니다. 없다는 뜻은 아닙니다.</p>`)
+      + (total > rows.length ? `<p>외 ${fmt(total - rows.length)}개</p>` : "");
+    const callers = node.callers.filter((r) => !isTestFile(r.file));
+    return back + `<div class="changes"><p>${source(node.file, node.line, state.changes.head)}</p>`
+      + `<p>아래 연결은 이름으로 추정한 것입니다. 변경된 줄과 위치만 git에서 확인한 사실입니다.</p>`
+      + list("호출자", callers, node.caller_count - (node.callers.length - callers.length)) + list("관련 테스트", node.tests, node.test_count) + `</div>`;
+  }
+
+  async function openChanges() {
+    if (!state.repo) return;
+    if (state.changes) {
+      state.changes = null;
+      if (!state.data) {
+        $("#pack").innerHTML = state.notice ? `<p class="empty">${esc(state.notice)}</p>` : "";
+        return;
+      }
+      return selectNode(null);  // 다시 누르면 레포 지도로
+    }
+    const request = ++packRequest;
+    const repo = encodeURIComponent(state.repo);
+    state.selected = null;
+    state.matches.clear();
+    $("#pack").innerHTML = '<p class="empty">불러오는 중…</p>';
+    let found, data;
+    try {
+      found = await getJSON(`/api/pack?repo=${repo}&view=changes`);
+      const ids = (found.files || []).flatMap((f) => f.symbols).map((s) => s.id).filter((id) => id != null);
+      // 처음 그래프는 허브 위주라 변경 심볼이 빠져 있을 수 있다: 그것들을 꼭 싣고 다시 받는다
+      if (ids.length) data = await getJSON(`/api/graph?repo=${repo}&pin=${ids.join(",")}`);
+    } catch (err) {
+      found = { available: false };
+    }
+    if (request !== packRequest) return;
+    state.changes = found;
+    if (data && data.available) {
+      state.data = data;
+      buildSim(data);
+      presettle(240);
+      fit();
+    }
+    showPack();
+    draw();
   }
 
   function renderPack(pack, node) {
@@ -478,7 +582,17 @@
       `<button type="button" data-node="${n.i}">${esc(n.name)}</button>`).join("")}</div>`;
   }
 
+  $("#recent").addEventListener("click", openChanges);
+
   $("#pack").addEventListener("click", (e) => {
+    if (e.target.closest("button[data-back]")) return selectNode(null);
+    const sym = e.target.closest("button[data-sym]");
+    if (sym) {
+      const found = state.nodes.find((n) => n.id === Number(sym.dataset.sym));
+      if (found) { selectNode(found); center(found); }
+      else sym.insertAdjacentHTML("afterend", " <span>그래프에 싣지 못했습니다.</span>");
+      return;
+    }
     const btn = e.target.closest("button[data-node]");
     const node = btn && state.nodes[Number(btn.dataset.node)];
     if (!node) return;
@@ -639,9 +753,10 @@
     if (!state.repos.length) {
       return showEmpty("색인이 있는 레포가 없습니다.<br>레포 루트에서 <code>ctxmap map</code>을 한 번 돌린 뒤 다시 열면 여기에 나타납니다.");
     }
+    const param = new URLSearchParams(location.search).get("repo");
     let last = null;
     try { last = localStorage.getItem("ctxmap.ui.repo"); } catch (_) { /* 무시 */ }
-    const known = state.repos.find((r) => r.name === last);
+    const known = state.repos.find((r) => r.name === param) || state.repos.find((r) => r.name === last);
     const pick = (known || state.repos.find((r) => r.available) || state.repos[0]).name;
     load(pick);
   }
