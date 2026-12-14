@@ -1,6 +1,6 @@
-"""Replay the ctxmap calls of the A/B pilot against the old and the new MCP server.
+"""Replay the ctxmap calls of the A/B pilot against three MCP servers: the pilot's, #21 and this tree.
 
-    python replay.py > replay.json        # no model calls; needs tiktoken and rg
+    python replay.py > replay-p1.json        # no model calls; needs tiktoken and rg
 
 AB_WORK (default ~/.cache/ctxmap-ab) holds runs.jsonl, raw/, patches/ and the django and
 click clones. The logs are only read: no logged shell command is executed. Every call runs
@@ -26,6 +26,7 @@ import tiktoken  # noqa: E402
 from ctxmap import find, store  # noqa: E402
 
 BASE = "2a98cce"  # the server the pilot's B condition ran
+PREV = "abf017e"  # #21: short answers, but a budget still selected the full pack
 READ_ONLY = {"Read", "Grep", "Glob"}
 ENC = tiktoken.get_encoding("cl100k_base")
 
@@ -78,6 +79,19 @@ def ask(source, tool, arguments, cwd):
     if result["isError"]:
         raise RuntimeError(result["content"][0]["text"])
     return result["content"][0]["text"]
+
+
+def listed_sizes(source, cwd):
+    """Serialized size of what a server offers: its tool definitions and instructions."""
+    messages = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}]
+    proc = subprocess.run([sys.executable, "-m", "ctxmap", "serve"], cwd=cwd,
+                          input="".join(json.dumps(m) + "\n" for m in messages), capture_output=True,
+                          text=True, check=True, env={**os.environ, "PYTHONPATH": str(source),
+                                                      "PYTHONDONTWRITEBYTECODE": "1"})
+    init, listed = [json.loads(line)["result"] for line in proc.stdout.splitlines()]
+    return {"tools_list_tokens": tokens(json.dumps(listed["tools"], ensure_ascii=False)),
+            "instructions_tokens": tokens(init["instructions"])}
 
 
 def stable(text):
@@ -170,21 +184,21 @@ def enclosing(snapshot, targets):
 
 # --- replay ------------------------------------------------------------------
 
-def replay_call(call, run, task, old_src, work):
+def replay_call(call, run, task, sources, work):
     """Restore the snapshot at the path the run had: the root line counts against the budget."""
     snap = Path(call["input"]["root"])
     if snap.parent.parent != ab.RUNS or snap.parent.exists():
         raise SystemExit(f"will not restore over {snap}")
     try:
         ab.snapshot(task, snap)
-        return measure(call, run, task, old_src, work, snap)
+        return measure(call, run, task, sources, work, snap)
     finally:
         shutil.rmtree(snap.parent, ignore_errors=True)
 
 
-def measure(call, run, task, old_src, work, snap):
+def measure(call, run, task, sources, work, snap):
     arguments = dict(call["input"])
-    default = {k: v for k, v in arguments.items() if k != "budget"}
+    unbudgeted = {k: v for k, v in arguments.items() if k != "budget"}
 
     def answer(source, args):
         store_dir = snap / ".cache"
@@ -192,10 +206,12 @@ def measure(call, run, task, old_src, work, snap):
             shutil.rmtree(store_dir)
         return ask(source, call["tool"], args, work)
 
-    old = answer(old_src, arguments)
-    new = answer(REPO, arguments)
-    compact = answer(REPO, default)
-    detail = answer(REPO, {**default, "detail": True})
+    old_src, prev_src = sources
+    texts = {"first": answer(old_src, arguments), "prev": answer(prev_src, arguments),
+             "new": answer(REPO, arguments),
+             "prev_detail": answer(prev_src, {**unbudgeted, "detail": True}),
+             "detail": answer(REPO, {**arguments, "detail": True}),  # keeps the agent's own budget
+             "detail_default": answer(REPO, {**unbudgeted, "detail": True})}
 
     fix = ab.git(ab.WORK / task["repo"], "diff", "--no-renames", task["fix"] + "~1", task["fix"]).decode()
     patch = (ab.WORK / "patches" / f"{run}.diff").read_text()
@@ -204,56 +220,60 @@ def measure(call, run, task, old_src, work, snap):
         targets.setdefault(path, set()).update(numbers)
     symbols = enclosing(snap, targets)
     hits = find.search(snap, call["input"]["pattern"]).hits if "pattern" in call["input"] else []
+    seen = {name: kept(text, targets, symbols, hits) for name, text in texts.items()}
 
-    def retention(text):
-        was, now = kept(old, targets, symbols, hits), kept(text, targets, symbols, hits)
+    def retention(name):
+        was, now = seen["first"], seen[name]
         return {key: {"old": len(was[key]), "new": len(now[key]), "lost": len(was[key] - now[key])}
                 for key in was}
-
-    def unrecovered(first, follow_up):
-        was = kept(old, targets, symbols, hits)
-        now, more = kept(first, targets, symbols, hits), kept(follow_up, targets, symbols, hits)
-        return {key: len(was[key] - now[key] - more[key]) if was[key] - now[key] else 0 for key in was}
 
     row = {
         "run": run, "task": task["id"], "tool": call["tool"],
         "query": call["input"].get("pattern") or call["input"].get("target"),
         "budget": call["input"].get("budget"), "later_requests": call["later_requests"],
-        "tokens": {"logged": tokens(call["result"]), "old": tokens(old), "new": tokens(new),
-                   "compact": tokens(compact), "detail": tokens(detail)},
-        "old_matches_log": stable(old) == stable(call["result"]),
-        "kept_new": retention(new), "kept_compact": retention(compact),
-        # what the old answer had and neither the short answer nor its detail follow-up names
-        "unrecovered": {name: unrecovered(first, detail) for name, first in
-                        (("new", new), ("compact", compact))},
+        "tokens": {"logged": tokens(call["result"]), **{name: tokens(text) for name, text in texts.items()}},
+        "first_matches_log": stable(texts["first"]) == stable(call["result"]),
+        "kept_prev": retention("prev"), "kept_new": retention("new"),
+        # what the pilot's answer had and neither the short answer nor that follow-up names
+        "unrecovered": {follow: {key: len(seen["first"][key] - seen["new"][key] - seen[follow][key])
+                                 for key in seen["first"]} for follow in ("detail", "detail_default")},
     }
-    for name in ("new", "compact"):
+    for name in ("prev", "new"):
         row[f"{name}_lost"] = any(v["lost"] for v in row[f"kept_{name}"].values())
     return row
 
 
-def summarize(rows, column):
-    old = sum(r["tokens"]["old"] for r in rows)
+def summarize(rows, column, base="first"):
+    old = sum(r["tokens"][base] for r in rows)
     new = sum(column(r) for r in rows)
-    per_call = [100 * (1 - column(r) / r["tokens"]["old"]) for r in rows]
-    return {"calls": len(rows), "old": old, "new": new, "saved": old - new,
+    return {"calls": len(rows), "before": old, "after": new, "saved": old - new,
             "saved_pct": round(100 * (old - new) / old, 1),
-            "median_call_new": statistics.median(column(r) for r in rows),
-            "max_call_new": max(column(r) for r in rows),
-            "median_call_saved_pct": round(statistics.median(per_call), 1),
-            "worse_calls": sum(column(r) > r["tokens"]["old"] for r in rows),
-            "est_saved_x_later_requests": sum((r["tokens"]["old"] - column(r)) * r["later_requests"] for r in rows)}
+            "median_call_after": statistics.median(column(r) for r in rows),
+            "max_call_after": max(column(r) for r in rows),
+            "worse_calls": sum(column(r) > r["tokens"][base] for r in rows),
+            # estimate only: every later request is assumed to carry the answer again
+            "est_saved_x_later_requests": sum((r["tokens"][base] - column(r)) * r["later_requests"] for r in rows)}
+
+
+def with_follow_up(name, follow):
+    return lambda r: r["tokens"][name] + (r["tokens"][follow] if r[f"{name}_lost"] else 0)
 
 
 COLUMNS = {
-    "as_logged": lambda r: r["tokens"]["new"],           # same arguments: explicit budgets keep the full pack
-    "as_logged_plus_detail_when_lost": lambda r: r["tokens"]["new"]
-    + (r["tokens"]["detail"] if r["new_lost"] else 0),
-    "budget_dropped": lambda r: r["tokens"]["compact"],  # what-if: the same query without a budget
-    "budget_dropped_plus_detail_when_lost": lambda r: r["tokens"]["compact"]
-    + (r["tokens"]["detail"] if r["compact_lost"] else 0),
-    "budget_dropped_plus_detail_always": lambda r: r["tokens"]["compact"] + r["tokens"]["detail"],
+    "prev": lambda r: r["tokens"]["prev"],
+    "prev_plus_detail_when_lost": with_follow_up("prev", "prev_detail"),
+    "new": lambda r: r["tokens"]["new"],
+    "new_plus_detail_when_lost": with_follow_up("new", "detail"),
+    "new_plus_default_detail_when_lost": with_follow_up("new", "detail_default"),
+    "new_plus_detail_always": lambda r: r["tokens"]["new"] + r["tokens"]["detail"],
 }
+
+
+def compare(rows):
+    """Against the pilot's server, and what this tree adds on top of #21."""
+    return {"vs_first": {name: summarize(rows, column) for name, column in COLUMNS.items()},
+            "vs_prev": {name: summarize(rows, COLUMNS[name], "prev")
+                        for name in ("new", "new_plus_detail_when_lost")}}
 
 
 def main():
@@ -262,10 +282,12 @@ def main():
     rows, excluded = [], []
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp).resolve()
-        old_src = work / "old"
-        old_src.mkdir()
-        tar = ab.git(REPO, "archive", BASE, "ctxmap")
-        subprocess.run(["tar", "-x", "-C", str(old_src)], input=tar, check=True)
+        sources = [work / "first", work / "prev"]
+        for source, commit in zip(sources, (BASE, PREV)):
+            source.mkdir()
+            tar = ab.git(REPO, "archive", commit, "ctxmap")
+            subprocess.run(["tar", "-x", "-C", str(source)], input=tar, check=True)
+        sizes = {name: listed_sizes(source, work) for name, source in zip(("first", "prev", "new"), (*sources, REPO))}
         for r in runs:
             if r["cond"] != "B":
                 continue
@@ -276,22 +298,23 @@ def main():
                 if call["dirty"] or "result" not in call:
                     excluded.append({"run": r["run"], "call": n, "reason": "tree may differ or no result"})
                     continue
-                rows.append(replay_call(call, r["run"], tasks[r["task"]], old_src, work))
+                rows.append(replay_call(call, r["run"], tasks[r["task"]], sources, work))
                 print(rows[-1]["task"], rows[-1]["run"], rows[-1]["tokens"], file=sys.stderr)
     report = {
-        "base": BASE, "tokenizer": "tiktoken:cl100k_base", "runs": sum(r["cond"] == "B" for r in runs),
-        "excluded": excluded,
+        "base": BASE, "prev": PREV, "tokenizer": "tiktoken:cl100k_base",
+        "runs": sum(r["cond"] == "B" for r in runs), "excluded": excluded,
         "logged_total": sum(r["tokens"]["logged"] for r in rows),
-        "old_matches_log": sum(r["old_matches_log"] for r in rows),
-        "totals": {name: summarize(rows, column) for name, column in COLUMNS.items()},
-        "by_task": {task: {name: summarize([r for r in rows if r["task"] == task], column)
-                           for name, column in COLUMNS.items()}
+        "first_matches_log": sum(r["first_matches_log"] for r in rows),
+        "server_sizes": sizes,
+        "totals": compare(rows),
+        "explicit_budget_calls": compare([r for r in rows if r["budget"] is not None]),
+        "by_task": {task: compare([r for r in rows if r["task"] == task])
                     for task in sorted({r["task"] for r in rows})},
         "kept": {kind: {key: {k: sum(r[kind][key][k] for r in rows) for k in ("old", "new", "lost")}
-                        for key in rows[0][kind]} for kind in ("kept_new", "kept_compact")},
-        "unrecovered_after_detail": {
-            name: {key: sum(r["unrecovered"][name][key] for r in rows if r[f"{name}_lost"])
-                   for key in rows[0]["unrecovered"][name]} for name in ("new", "compact")},
+                        for key in rows[0][kind]} for kind in ("kept_prev", "kept_new")},
+        "unrecovered_after_follow_up": {
+            follow: {key: sum(r["unrecovered"][follow][key] for r in rows if r["new_lost"])
+                     for key in rows[0]["unrecovered"][follow]} for follow in ("detail", "detail_default")},
         "calls": rows,
     }
     print(json.dumps(report, ensure_ascii=False, indent=1))

@@ -298,6 +298,8 @@ The shell column is one `rg` plus the definition file and its three nearest call
 
 ## MCP
 
+**Tool definitions load on demand in the client, not the server.** `tools/list` always returns every tool. Claude Code defers MCP tools by default ([tool search](https://code.claude.com/docs/en/mcp#scale-with-mcp-tool-search)), so there is nothing to configure; keep `ENABLE_TOOL_SEARCH` unset or `true` and do not set `alwaysLoad` on this server. See [what each client sends](docs/compact-output.md#도구-정의-로딩) for Codex and the sizes.
+
 ```json
 {
   "mcpServers": {
@@ -311,14 +313,14 @@ The shell column is one `rg` plus the definition file and its three nearest call
 
 `initialize`, `tools/list` and `tools/call` are the only methods implemented, which is enough for Claude Desktop, Cursor and other stdio clients. Five tools: `ctxmap_map` (root, budget), `ctxmap_focus` (target, root, detail, budget, relations, show_hidden), `ctxmap_find` (pattern, root, detail, budget), and the handoff pair — `handoff_read` (root) returns the note plus what changed since it was written, `handoff_write` (root, goal, done, next_step, files, decided, open_items, forbid) writes it. A section you leave out keeps what the last session wrote, so an agent that only has two things to say about `다음 한 수` does not wipe the other five. The `initialize` response carries a short `instructions` paragraph, because that is where an agent decides what to reach for: which questions belong to ctxmap, which ones `rg` and `Read` already answer, and that a body ctxmap returned once should not be opened again.
 
-Over MCP, `find` and symbol `focus` answer with **locations first**. `find` returns about 300 tokens: path, line, owning symbol and the matching line, plus how many hits, symbols and files were left out. Symbol `focus` returns the definition, caller and test locations and callee names. Pass `detail: true` for the full pack (source, caller and test snippets, history; 1,800 tokens), or a `budget`, which also selects the full pack at that size. File and `path:start-end` targets and `relations: true` answer as before, and the CLI is unchanged. [What this saves on logged calls, and what it leaves out](docs/compact-output.md).
+Over MCP, `find` and symbol `focus` answer with **locations first**. `find` returns about 300 tokens: path, line, owning symbol and the matching line, plus how many hits, symbols and files were left out. Symbol `focus` returns the definition, caller and test locations and callee names. Only `detail: true` returns the full pack (source, caller and test snippets, history; 1,800 tokens). `budget` is a token cap and nothing else: it can shrink the short answer, never grow it. File and `path:start-end` targets and `relations: true` answer as before, and the CLI is unchanged. [What this saves on logged calls, and what it leaves out](docs/compact-output.md).
 
 If you use the CLI without MCP, the same hint works in `CLAUDE.md`, `AGENTS.md` or `GEMINI.md`:
 
 ```md
-Use `ctxmap` when the answer spans files — changing, debugging or tracing a `.py`/`.js`/`.ts`/`.tsx` symbol together
-with its callers, tests or downstream: `ctxmap map` → `ctxmap focus <symbol|file>` → `ctxmap find <regex>`. With the MCP
-server attached the same work is `ctxmap_map`, `ctxmap_focus`, `ctxmap_find`.
+`ctxmap` is optional. Use it when the answer spans files — the callers, tests or downstream of a
+`.py`/`.js`/`.ts`/`.tsx` symbol — and it beats `rg` and `Read`. Call only what you need: `map` for an unfamiliar repo,
+`focus` for a known symbol, `find` for a search (MCP: `ctxmap_map`, `ctxmap_focus`, `ctxmap_find`).
 Keep `rg` and `Read` for the smaller jobs: `rg` to locate plain text, docs or a path, `Read` or `sed -n` for one small
 file or a single function whose place you already know.
 Never read a body twice: what `ctxmap_focus` or `ctxmap_find` already returned is read, so do not reopen it with `Read`,

@@ -36,7 +36,7 @@ def test_mcp_tools_call_returns_text(indexed):
     conn.close()
     res = mcp_server._handle({
         "jsonrpc": "2.0", "id": 4, "method": "tools/call",
-        "params": {"name": "ctxmap_focus", "arguments": {"target": "parse", "root": str(repo), "budget": 600}},
+        "params": {"name": "ctxmap_focus", "arguments": {"target": "parse", "root": str(repo), "budget": 600, "detail": True}},
     })
     text = res["result"]["content"][0]["text"]
     assert "def parse" in text
@@ -102,7 +102,7 @@ def test_mcp_find_tool_returns_symbol_pack(indexed):
         "jsonrpc": "2.0", "id": 5, "method": "tools/call",
         "params": {
             "name": "ctxmap_find",
-            "arguments": {"pattern": "normalize", "root": str(repo), "budget": 900},
+            "arguments": {"pattern": "normalize", "root": str(repo), "budget": 900, "detail": True},
         },
     })
     text = res["result"]["content"][0]["text"]

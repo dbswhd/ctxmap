@@ -8,13 +8,13 @@ def call(repo, name, **arguments):
     return mcp_server._call(name, {"root": str(repo), **arguments})["content"][0]["text"]
 
 
-def test_find_is_compact_until_detail_or_budget_is_asked(repo):
+def test_find_is_compact_until_detail_is_asked(repo):
     short = call(repo, "ctxmap_find", pattern="normalize")
     assert "app/core.py\n" in short and "  5 parse: return normalize(text)" in short
     assert "```" not in short and "detail=true" in short
-    for full in (call(repo, "ctxmap_find", pattern="normalize", detail=True),
-                 call(repo, "ctxmap_find", pattern="normalize", budget=900)):
-        assert "def normalize(text):" in full and "```" in full
+    full = call(repo, "ctxmap_find", pattern="normalize", detail=True)
+    assert "def normalize(text):" in full and "```" in full
+    assert call(repo, "ctxmap_find", pattern="normalize", budget=4000) == short
     assert render.count_tokens(call(repo, "ctxmap_find", pattern="normalize", budget=60)) <= 60
 
 
@@ -55,7 +55,9 @@ def test_focus_symbol_is_compact_and_files_and_ranges_are_not(repo):
     assert "app/core.py:4" in short and "handle  app/other.py:5" in short
     assert "## Source" not in short and "detail=true" in short
     assert "## Source" in call(repo, "ctxmap_focus", target="parse", detail=True)
-    assert "## Source" in call(repo, "ctxmap_focus", target="parse", budget=900)
+    assert call(repo, "ctxmap_focus", target="parse", budget=4000) == short
+    assert render.count_tokens(call(repo, "ctxmap_focus", target="parse", budget=60)) < render.count_tokens(short)
+    assert "## Source" in call(repo, "ctxmap_focus", target="parse", detail=True, budget=900)
     bare = call(repo, "ctxmap_focus", target="parse", relations=True)
     assert "## Source" not in bare and "detail=true" not in bare
     assert "def parse(text):" in call(repo, "ctxmap_focus", target="app/core.py")
