@@ -66,13 +66,29 @@ def _map_text(root: str, budget: int, full: bool = False, source: str = "cli",
 
 def _focus_text(root: str, target: str, budget: int, max_callers: int, max_callees: int,
                 full: bool = False, source: str = "cli", show_hidden: bool = False,
-                *, relations: bool = False, session: store.UpdateSession | None = None) -> dict:
+                *, relations: bool = False, compact: bool = False,
+               session: store.UpdateSession | None = None) -> dict:
+    """`compact` answers a symbol with its locations; files and ranges still get their text."""
     t0 = time.perf_counter()
     root_path, conn, check = _open(root, full, session)
-    payload = query.focus_payload(root_path, conn, target, check, max_callers=max_callers,
-                                  max_callees=max_callees, budget=budget,
-                                  show_hidden=show_hidden, relations=relations)
-    out = render.fit(payload, budget)
+
+    def build(relations: bool, budget: int) -> dict:
+        return query.focus_payload(root_path, conn, target, check, max_callers=max_callers,
+                                   max_callees=max_callees, budget=budget,
+                                   show_hidden=show_hidden, relations=relations)
+
+    payload = build(True, 256) if compact else build(relations, budget)
+    if compact and payload.get("kind") != "symbol":
+        compact, payload = False, build(False, budget)
+    out = render.fit(payload, 256 if compact else budget)
+    if compact:
+        lines = [out["text"]]
+        if payload["candidates"]:
+            lines.append("also matched: " + ", ".join(
+                f"{c['qualname']} {c['file']}:{c['start_line']}" for c in payload["candidates"][:3]))
+        lines.append("more: detail=true (source, callers, tests, history)")
+        out["text"] = "\n".join(lines)
+        out["tokens"] = render.count_tokens(out["text"])
     out["check"] = check
     out["target"] = payload.get("target")
     out["kind"] = payload.get("kind")
@@ -80,6 +96,19 @@ def _focus_text(root: str, target: str, budget: int, max_callers: int, max_calle
     usage.record(root_path, "focus", target=target, tokens=out["tokens"],
                  ms=(time.perf_counter() - t0) * 1000.0, source=source)
     return out
+
+
+@store.share_listing()
+def _find_compact(root: str, pattern: str, *, session: store.UpdateSession | None = None) -> dict:
+    t0 = time.perf_counter()
+    root_path, conn, _ = _open(root, False, session)
+    found = find.search(root_path, pattern)
+    text = find.compact_text(found, find.group_hits(conn, found, pattern), pattern)
+    conn.close()
+    tokens = render.count_tokens(text)
+    usage.record(root_path, "find", target=pattern, tokens=tokens,
+                 ms=(time.perf_counter() - t0) * 1000.0, source="mcp")
+    return {"text": text, "tokens": tokens}
 
 
 def cmd_map(args) -> int:

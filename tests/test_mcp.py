@@ -50,7 +50,7 @@ def test_stdio_uses_configured_root_and_refreshes_source(repo, tmp_path, monkeyp
     monkeypatch.chdir(elsewhere)
 
     def request(number, target, root=None):
-        arguments = {"target": target}
+        arguments = {"target": target, "detail": True}
         if root is not None:
             arguments["root"] = str(root)
         return json.dumps({"method": "tools/call", "id": number,

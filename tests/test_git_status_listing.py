@@ -324,7 +324,7 @@ def test_only_opted_in_focus_uses_status(repo, monkeypatch, capsys, enabled):
         yield request("ctxmap_focus", {"target": "parse"})
         write(repo, "app/added.py", "def added_later(): pass\n")
         calls.clear()
-        yield request("ctxmap_focus", {"target": "added_later"})
+        yield request("ctxmap_focus", {"target": "added_later", "detail": True})
         assert any("status" in c for c in calls) is enabled
         assert any("ls-files" in c for c in calls) is not enabled
         calls.clear()
