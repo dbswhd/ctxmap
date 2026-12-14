@@ -463,7 +463,8 @@ def summarize(runs):
             "median_ratio": statistics.median(ratios) if ratios else None,
             "b_lower": sum(r["diff"] < 0 for r in rows), "tie": sum(r["diff"] == 0 for r in rows),
             "b_higher": sum(r["diff"] > 0 for r in rows)}
-    return out
+    # float sum() changed in Python 3.12; round so the summary reproduces on any version
+    return json.loads(json.dumps(out), parse_float=lambda x: round(float(x), 3))
 
 
 def report():
