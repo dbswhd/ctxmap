@@ -24,7 +24,8 @@ def test_mcp_initialize_carries_instructions():
     text = init["result"]["instructions"]
     assert "Use Read first for a single config or document." in text
     preview = text[:300]
-    for cue in ("Optional", "ctxmap_focus", "callers", "tests", ".swift", "rg", "Read", "`root`"):
+    for cue in ("local policy", "ctxmap_focus", "callers", "tests", ".swift", "rg", "Read", "`root`",
+                "ctxmap read", "ctxmap inspect", "unavailable", "incomplete"):
         assert cue in preview
     for tool in ("ctxmap_map", "ctxmap_focus", "ctxmap_find", "handoff_read", "handoff_write"):
         assert tool in text

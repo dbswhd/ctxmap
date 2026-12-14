@@ -333,7 +333,7 @@ Over MCP, `find` and symbol `focus` answer with **locations first**. `find` retu
 If you use the CLI without MCP, the same hint works in `CLAUDE.md`, `AGENTS.md` or `GEMINI.md`:
 
 ```md
-`ctxmap` is optional. Once you know a symbol in a `.py`, `.js`, `.ts`, `.tsx` or `.swift` file,
+Follow the local tool policy. By default, `ctxmap` is optional. Once you know a symbol in a `.py`, `.js`, `.ts`, `.tsx` or `.swift` file,
 consider `ctxmap_focus` before running more searches for callers, tests or downstream impact.
 Pass the repository root as `root`. Use `ctxmap_map` for an unfamiliar repo or `ctxmap_find` to search.
 Pick only what you need. The CLI equivalents are `ctxmap map`, `ctxmap focus` and `ctxmap find`.

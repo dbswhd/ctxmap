@@ -18,9 +18,10 @@ from . import cli, find, handoff, store
 PROTOCOL_VERSION = "2024-11-05"
 INSTRUCTIONS = (
     # Keep the decision point visible even in a truncated server description.
-    "Optional. Know a .py/.js/.ts/.tsx/.swift symbol? Before more rg searches for callers, tests or "
-    "downstream impact, consider ctxmap_focus. Use rg for plain text or paths and Read for a known file. "
-    "Pass the repo root as `root`. Use ctxmap_map for an unfamiliar repo or ctxmap_find to search. "
+    "Follow local policy. Known .py/.js/.ts/.tsx/.swift symbol: ctxmap_focus for callers, tests or impact. "
+    "Pass repo root as `root`. CLI: ctxmap read for long source, ctxmap inspect for large logs or diffs. "
+    "Use rg or Read for simple lookups or if unavailable or incomplete. "
+    "Optional: ctxmap_map for repo structure, ctxmap_find for search. No fixed sequence. "
     "find and symbol focus return locations; detail=true adds bodies. "
     "Never re-read a body ctxmap returned with Read, sed or grep. "
     "Use Read first for a single config or document. "
