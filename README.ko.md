@@ -246,7 +246,9 @@ root /tmp/ctxmap-demo/tiny-service · HEAD ebf8121 feat: report formatting
 }
 ```
 
-`initialize` / `tools/list` / `tools/call`만 구현한 경량 stdio 서버다. 노출 도구는 다섯 개다. `ctxmap_map`(root, budget), `ctxmap_focus`(target, root, budget), `ctxmap_find`(pattern, root, budget), 그리고 인수인계용 `handoff_read`(root — 노트와 그 뒤의 변경을 한 번에) · `handoff_write`(root, goal, done, next_step, files, decided, open_items, forbid). 넣지 않은 칸은 직전 세션이 쓴 값을 그대로 두므로, "다음 한 수" 한 줄만 말하고 싶은 에이전트가 나머지 여섯 칸을 지우는 일은 없다. Claude Desktop·Cursor 등의 stdio 설정에 위 블록을 넣으면 된다. 프로토콜 버전은 `2024-11-05`다.
+`initialize` / `tools/list` / `tools/call`만 구현한 경량 stdio 서버다. 노출 도구는 다섯 개다. `ctxmap_map`(root, budget), `ctxmap_focus`(target, root, detail, budget, relations, show_hidden), `ctxmap_find`(pattern, root, detail, budget), 그리고 인수인계용 `handoff_read`(root — 노트와 그 뒤의 변경을 한 번에) · `handoff_write`(root, goal, done, next_step, files, decided, open_items, forbid). 넣지 않은 칸은 직전 세션이 쓴 값을 그대로 두므로, "다음 한 수" 한 줄만 말하고 싶은 에이전트가 나머지 여섯 칸을 지우는 일은 없다. Claude Desktop·Cursor 등의 stdio 설정에 위 블록을 넣으면 된다. 프로토콜 버전은 `2024-11-05`다.
+
+MCP의 `find`와 심볼 `focus`는 **위치를 먼저** 답한다. `find`는 약 300토큰 안에 경로·줄·소유 심볼·일치 줄과 생략한 hit·심볼·파일 수를 주고, 심볼 `focus`는 정의·호출자·테스트 위치와 피호출자 이름을 준다. `detail: true`를 넣으면 전체 묶음(원문, 호출자·테스트 본문, 이력; 1,800토큰), `budget`을 넣으면 그 크기의 전체 묶음이 나온다. 파일·`경로:시작-끝` 조회와 `relations: true`, CLI는 그대로다. [기록된 호출에서 절감량과 빠지는 정보](docs/compact-output.md).
 
 `initialize` 응답에는 `instructions`가 함께 실린다(한 문단, 약 140토큰). 에이전트가 도구를 고르기 전에 읽는 자리라, 어떤 일이 ctxmap 몫인지(여러 파일에 걸친 심볼 추적·수정과 호출자·테스트·다운스트림), 어떤 일은 `rg`·`Read`로 끝나는지, ctxmap이 이미 준 본문을 다시 읽지 말라는 것까지 여기에 적어 둔다.
 

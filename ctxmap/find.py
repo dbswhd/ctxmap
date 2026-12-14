@@ -503,6 +503,102 @@ def _pattern_tests_block(groups: list[Group], skip: Group, limit: int = 4) -> st
 
 
 # --------------------------------------------------------------------------- #
+# compact answer: where the hits are, not the code around them
+# --------------------------------------------------------------------------- #
+COMPACT_TOKENS = 300
+BARE_TOKENS = 60  # held back for locations of what does not fit with its text
+SNIPPET_CHARS = 80
+
+
+def _snippet(text: str, rx: re.Pattern | None) -> str:
+    """One hit line, cut around the match rather than at its head."""
+    text = text.strip()
+    if len(text) <= SNIPPET_CHARS:
+        return text
+    match = rx.search(text) if rx else None
+    start = max(0, min((match.start() if match else 0) - 20, len(text) - SNIPPET_CHARS))
+    end = start + SNIPPET_CHARS
+    return ("…" if start else "") + text[start:end] + ("…" if end < len(text) else "")
+
+
+def _numbers(group: Group) -> str:
+    more = len(group.hits) - 6
+    return ",".join(str(h.line) for h in group.hits[:6]) + (f"(+{more})" if more > 0 else "")
+
+
+def compact_text(found: Search, groups: list[Group], pattern: str,
+                 limit: int = COMPACT_TOKENS) -> str:
+    """Owner, path:line and the matching line for as many symbols as `limit` holds.
+
+    Files take turns, so one busy file cannot hide the others.  What does not fit
+    with its text is listed as a bare location, and the rest is counted.
+    """
+    nth: dict[str, int] = defaultdict(int)
+    turns = []
+    for rank, group in enumerate(groups):
+        turns.append((nth[group.path], rank, group))
+        nth[group.path] += 1
+    order = [group for _, _, group in sorted(turns, key=lambda t: t[:2])]
+    try:
+        rx = re.compile(pattern, re.IGNORECASE if _smart_case(pattern) else 0)
+    except re.error:
+        rx = None
+    files = len({g.path for g in groups})
+    head = f'# find "{pattern}" · {len(found.hits)} hits · {len(groups)} symbols · {files} files'
+    full: dict[str, list[str]] = {}
+    bare: dict[str, list[str]] = {}
+    shown: list[Group] = []
+
+    def render_text() -> str:
+        out = [head]
+        for path, rows in full.items():
+            out.append(path)
+            out.extend(rows)
+        if bare:
+            out.append("also: " + " · ".join(f"{p}:{','.join(n)}" for p, n in bare.items()))
+        if not groups:
+            return "\n".join(out)
+        hits = len(found.hits) - sum(min(len(g.hits), 6) for g in shown)
+        if hits:
+            lost = files - len({g.path for g in shown})
+            out.append(f"omitted: {hits} hits, {len(groups) - len(shown)} symbols, {lost} files")
+        out.append("more: detail=true (source, callers, tests) · ctxmap_focus target=<symbol|path:start-end>")
+        return "\n".join(out)
+
+    def row(group: Group) -> str:
+        label = f" {group.symbol['qualname']}" if group.symbol else ""
+        return f"  {_numbers(group)}{label}: {_snippet(group.hits[0].text, rx)}"
+
+    for group in order:
+        full.setdefault(group.path, []).append(row(group))
+    shown.extend(order)
+    everything = query.count_tokens(render_text()) <= limit
+    if everything:
+        return render_text()
+    full.clear()
+    shown.clear()
+    for group in order:
+        full.setdefault(group.path, []).append(row(group))
+        shown.append(group)
+        if query.count_tokens(render_text()) > limit - BARE_TOKENS:
+            shown.pop()
+            full[group.path].pop()
+            if not full[group.path]:
+                del full[group.path]
+    for group in order:
+        if group in shown:
+            continue
+        bare.setdefault(group.path, []).append(_numbers(group))
+        shown.append(group)
+        if query.count_tokens(render_text()) > limit:
+            shown.pop()
+            bare[group.path].pop()
+            if not bare[group.path]:
+                del bare[group.path]
+    return render_text()
+
+
+# --------------------------------------------------------------------------- #
 # payload
 # --------------------------------------------------------------------------- #
 @query.request_cache()

@@ -22,8 +22,8 @@ INSTRUCTIONS = (
     "ctxmap_map -> ctxmap_focus -> ctxmap_find. "
     "Keep rg/Read for the smaller jobs: rg to locate plain text, docs or a path, "
     "Read or sed -n for one small file or single function whose place you already know. "
-    "Never re-read what ctxmap returned: a body from ctxmap_focus or ctxmap_find is already read, "
-    "so do not open it again with Read, sed or grep. "
+    "find and symbol focus return locations; detail=true adds bodies. "
+    "Never re-read a body ctxmap returned with Read, sed or grep. "
     "Use Read first for a single config or document. "
     "Use the text preview and diff for broader traces. "
     "Other languages (Go, Rust, ...) are not indexed: read those directly. "
@@ -45,7 +45,7 @@ TOOLS = [
     },
     {
         "name": "ctxmap_focus",
-        "description": "Use relations=true for symbol caller/test locations and callee names. Omit it for source and history. Retry only if requested sections were cut.",
+        "description": "A symbol answers with its location, callers, tests and callee names; detail=true adds source and history. A file or path:start-end answers with its text. relations=true is the bare location list.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -55,20 +55,26 @@ TOOLS = [
                                 "description": "List unverified name-only caller candidates separately."},
                 "target": {"type": "string", "description": "symbol name, qualname, file path or path:start-end"},
                 "root": {"type": "string", "description": "repository root (defaults to the server root)"},
-                "budget": {"type": "integer", "description": "Default 256 for relations, otherwise 1800."},
+                "detail": {"type": "boolean", "default": False,
+                           "description": "Full pack: source, snippets, history (1800 tokens)."},
+                "budget": {"type": "integer",
+                           "description": "Token budget; on a symbol it also asks for the full pack. Omit for the short answer."},
             },
             "required": ["target"],
         },
     },
     {
         "name": "ctxmap_find",
-        "description": "Text search (ripgrep-backed) packed per symbol: matching code, callers, 1-hop/2-hop tests.",
+        "description": "Text search (ripgrep-backed) grouped per symbol: path:line, owner and the matching line, about 300 tokens. detail=true adds source, callers and tests.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "pattern": {"type": "string", "description": "regular expression (smart-case)"},
                 "root": {"type": "string", "description": "repository root (defaults to the server root)"},
-                "budget": {"type": "integer", "default": 1800},
+                "detail": {"type": "boolean", "default": False,
+                           "description": "Full pack: source, callers, tests, downstream (1800 tokens)."},
+                "budget": {"type": "integer",
+                           "description": "Token budget for the full pack. Omit for the short answer."},
             },
             "required": ["pattern"],
         },
@@ -143,6 +149,11 @@ def _note_body(args: dict) -> str:
     return "\n\n".join(blocks)
 
 
+def _compact(args: dict) -> bool:
+    """Locations are the default; asking for a budget or for detail gets the full pack."""
+    return args.get("budget") is None and args.get("detail") is not True
+
+
 def _call(name: str, args: dict, root: str = ".", *, session: store.UpdateSession | None = None,
           focus_session: store.UpdateSession | None = None) -> dict:
     root = args.get("root") or root
@@ -152,11 +163,15 @@ def _call(name: str, args: dict, root: str = ".", *, session: store.UpdateSessio
         relations = args.get("relations") is True
         budget = int(args.get("budget", 256 if relations else 1800))
         res = cli._focus_text(root, args["target"], budget, 6, 6, source="mcp",
-                              relations=relations, session=focus_session or session,
+                              relations=relations, compact=not relations and _compact(args),
+                              session=focus_session or session,
                               show_hidden=args.get("show_hidden") is True)
     elif name == "ctxmap_find":
-        res = cli._find_text(root, args["pattern"], int(args.get("budget", 1800)), 3, 3, False, "auto",
-                             source="mcp", session=session)
+        if _compact(args):
+            res = cli._find_compact(root, args["pattern"], session=session)
+        else:
+            res = cli._find_text(root, args["pattern"], int(args.get("budget", 1800)), 3, 3, False,
+                                 "auto", source="mcp", session=session)
     elif name == "handoff_read":
         # `render` already says "no note yet" or "not a git repo" in one line: an empty
         # repository is an answer, not an error, so nothing here raises.

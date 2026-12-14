@@ -1,0 +1,1418 @@
+{
+ "base": "2a98cce",
+ "tokenizer": "tiktoken:cl100k_base",
+ "runs": 12,
+ "excluded": [],
+ "logged_total": 22045,
+ "old_matches_log": 12,
+ "totals": {
+  "as_logged": {
+   "calls": 12,
+   "old": 22044,
+   "new": 10446,
+   "saved": 11598,
+   "saved_pct": 52.6,
+   "median_call_new": 299.5,
+   "max_call_new": 2478,
+   "median_call_saved_pct": 82.8,
+   "worse_calls": 0,
+   "est_saved_x_later_requests": 78659
+  },
+  "as_logged_plus_detail_when_lost": {
+   "calls": 12,
+   "old": 22044,
+   "new": 18773,
+   "saved": 3271,
+   "saved_pct": 14.8,
+   "median_call_new": 1886.5,
+   "max_call_new": 2478,
+   "median_call_saved_pct": 0.0,
+   "worse_calls": 5,
+   "est_saved_x_later_requests": 16027
+  },
+  "budget_dropped": {
+   "calls": 12,
+   "old": 22044,
+   "new": 2888,
+   "saved": 19156,
+   "saved_pct": 86.9,
+   "median_call_new": 280.0,
+   "max_call_new": 353,
+   "median_call_saved_pct": 86.9,
+   "worse_calls": 0,
+   "est_saved_x_later_requests": 128027
+  },
+  "budget_dropped_plus_detail_when_lost": {
+   "calls": 12,
+   "old": 22044,
+   "new": 14376,
+   "saved": 7668,
+   "saved_pct": 34.8,
+   "median_call_new": 1606.0,
+   "max_call_new": 2106,
+   "median_call_saved_pct": 17.4,
+   "worse_calls": 5,
+   "est_saved_x_later_requests": 45563
+  },
+  "budget_dropped_plus_detail_always": {
+   "calls": 12,
+   "old": 22044,
+   "new": 22812,
+   "saved": -768,
+   "saved_pct": -3.5,
+   "median_call_new": 1983.5,
+   "max_call_new": 2106,
+   "median_call_saved_pct": -8.6,
+   "worse_calls": 9,
+   "est_saved_x_later_requests": -6558
+  }
+ },
+ "by_task": {
+  "ck-api": {
+   "as_logged": {
+    "calls": 2,
+    "old": 4676,
+    "new": 4676,
+    "saved": 0,
+    "saved_pct": 0.0,
+    "median_call_new": 2338.0,
+    "max_call_new": 2478,
+    "median_call_saved_pct": 0.0,
+    "worse_calls": 0,
+    "est_saved_x_later_requests": 0
+   },
+   "as_logged_plus_detail_when_lost": {
+    "calls": 2,
+    "old": 4676,
+    "new": 4676,
+    "saved": 0,
+    "saved_pct": 0.0,
+    "median_call_new": 2338.0,
+    "max_call_new": 2478,
+    "median_call_saved_pct": 0.0,
+    "worse_calls": 0,
+    "est_saved_x_later_requests": 0
+   },
+   "budget_dropped": {
+    "calls": 2,
+    "old": 4676,
+    "new": 608,
+    "saved": 4068,
+    "saved_pct": 87.0,
+    "median_call_new": 304.0,
+    "max_call_new": 309,
+    "median_call_saved_pct": 86.9,
+    "worse_calls": 0,
+    "est_saved_x_later_requests": 32544
+   },
+   "budget_dropped_plus_detail_when_lost": {
+    "calls": 2,
+    "old": 4676,
+    "new": 2405,
+    "saved": 2271,
+    "saved_pct": 48.6,
+    "median_call_new": 1202.5,
+    "max_call_new": 2106,
+    "median_call_saved_pct": 46.1,
+    "worse_calls": 0,
+    "est_saved_x_later_requests": 18168
+   },
+   "budget_dropped_plus_detail_always": {
+    "calls": 2,
+    "old": 4676,
+    "new": 4064,
+    "saved": 612,
+    "saved_pct": 13.1,
+    "median_call_new": 2032.0,
+    "max_call_new": 2106,
+    "median_call_saved_pct": 12.6,
+    "worse_calls": 0,
+    "est_saved_x_later_requests": 4896
+   }
+  },
+  "ck-multi": {
+   "as_logged": {
+    "calls": 2,
+    "old": 3954,
+    "new": 2583,
+    "saved": 1371,
+    "saved_pct": 34.7,
+    "median_call_new": 1291.5,
+    "max_call_new": 2264,
+    "median_call_saved_pct": 40.6,
+    "worse_calls": 0,
+    "est_saved_x_later_requests": 6855
+   },
+   "as_logged_plus_detail_when_lost": {
+    "calls": 2,
+    "old": 3954,
+    "new": 4273,
+    "saved": -319,
+    "saved_pct": -8.1,
+    "median_call_new": 2136.5,
+    "max_call_new": 2264,
+    "median_call_saved_pct": -9.4,
+    "worse_calls": 1,
+    "est_saved_x_later_requests": -1595
+   },
+   "budget_dropped": {
+    "calls": 2,
+    "old": 3954,
+    "new": 525,
+    "saved": 3429,
+    "saved_pct": 86.7,
+    "median_call_new": 262.5,
+    "max_call_new": 319,
+    "median_call_saved_pct": 86.0,
+    "worse_calls": 0,
+    "est_saved_x_later_requests": 15087
+   },
+   "budget_dropped_plus_detail_when_lost": {
+    "calls": 2,
+    "old": 3954,
+    "new": 3579,
+    "saved": 375,
+    "saved_pct": 9.5,
+    "median_call_new": 1789.5,
+    "max_call_new": 2009,
+    "median_call_saved_pct": 5.9,
+    "worse_calls": 1,
+    "est_saved_x_later_requests": 1181
+   },
+   "budget_dropped_plus_detail_always": {
+    "calls": 2,
+    "old": 3954,
+    "new": 3579,
+    "saved": 375,
+    "saved_pct": 9.5,
+    "median_call_new": 1789.5,
+    "max_call_new": 2009,
+    "median_call_saved_pct": 5.9,
+    "worse_calls": 1,
+    "est_saved_x_later_requests": 1181
+   }
+  },
+  "ck-single": {
+   "as_logged": {
+    "calls": 2,
+    "old": 3047,
+    "new": 238,
+    "saved": 2809,
+    "saved_pct": 92.2,
+    "median_call_new": 119.0,
+    "max_call_new": 119,
+    "median_call_saved_pct": 92.2,
+    "worse_calls": 0,
+    "est_saved_x_later_requests": 16854
+   },
+   "as_logged_plus_detail_when_lost": {
+    "calls": 2,
+    "old": 3047,
+    "new": 3285,
+    "saved": -238,
+    "saved_pct": -7.8,
+    "median_call_new": 1642.5,
+    "max_call_new": 1643,
+    "median_call_saved_pct": -7.8,
+    "worse_calls": 2,
+    "est_saved_x_later_requests": -1428
+   },
+   "budget_dropped": {
+    "calls": 2,
+    "old": 3047,
+    "new": 238,
+    "saved": 2809,
+    "saved_pct": 92.2,
+    "median_call_new": 119.0,
+    "max_call_new": 119,
+    "median_call_saved_pct": 92.2,
+    "worse_calls": 0,
+    "est_saved_x_later_requests": 16854
+   },
+   "budget_dropped_plus_detail_when_lost": {
+    "calls": 2,
+    "old": 3047,
+    "new": 3285,
+    "saved": -238,
+    "saved_pct": -7.8,
+    "median_call_new": 1642.5,
+    "max_call_new": 1643,
+    "median_call_saved_pct": -7.8,
+    "worse_calls": 2,
+    "est_saved_x_later_requests": -1428
+   },
+   "budget_dropped_plus_detail_always": {
+    "calls": 2,
+    "old": 3047,
+    "new": 3285,
+    "saved": -238,
+    "saved_pct": -7.8,
+    "median_call_new": 1642.5,
+    "max_call_new": 1643,
+    "median_call_saved_pct": -7.8,
+    "worse_calls": 2,
+    "est_saved_x_later_requests": -1428
+   }
+  },
+  "dj-api": {
+   "as_logged": {
+    "calls": 2,
+    "old": 3499,
+    "new": 2117,
+    "saved": 1382,
+    "saved_pct": 39.5,
+    "median_call_new": 1058.5,
+    "max_call_new": 1764,
+    "median_call_saved_pct": 39.8,
+    "worse_calls": 0,
+    "est_saved_x_later_requests": 8292
+   },
+   "as_logged_plus_detail_when_lost": {
+    "calls": 2,
+    "old": 3499,
+    "new": 2117,
+    "saved": 1382,
+    "saved_pct": 39.5,
+    "median_call_new": 1058.5,
+    "max_call_new": 1764,
+    "median_call_saved_pct": 39.8,
+    "worse_calls": 0,
+    "est_saved_x_later_requests": 8292
+   },
+   "budget_dropped": {
+    "calls": 2,
+    "old": 3499,
+    "new": 685,
+    "saved": 2814,
+    "saved_pct": 80.4,
+    "median_call_new": 342.5,
+    "max_call_new": 353,
+    "median_call_saved_pct": 80.4,
+    "worse_calls": 0,
+    "est_saved_x_later_requests": 16884
+   },
+   "budget_dropped_plus_detail_when_lost": {
+    "calls": 2,
+    "old": 3499,
+    "new": 685,
+    "saved": 2814,
+    "saved_pct": 80.4,
+    "median_call_new": 342.5,
+    "max_call_new": 353,
+    "median_call_saved_pct": 80.4,
+    "worse_calls": 0,
+    "est_saved_x_later_requests": 16884
+   },
+   "budget_dropped_plus_detail_always": {
+    "calls": 2,
+    "old": 3499,
+    "new": 4184,
+    "saved": -685,
+    "saved_pct": -19.6,
+    "median_call_new": 2092.0,
+    "max_call_new": 2096,
+    "median_call_saved_pct": -19.6,
+    "worse_calls": 2,
+    "est_saved_x_later_requests": -4110
+   }
+  },
+  "dj-multi": {
+   "as_logged": {
+    "calls": 2,
+    "old": 3590,
+    "new": 560,
+    "saved": 3030,
+    "saved_pct": 84.4,
+    "median_call_new": 280.0,
+    "max_call_new": 280,
+    "median_call_saved_pct": 84.4,
+    "worse_calls": 0,
+    "est_saved_x_later_requests": 30300
+   },
+   "as_logged_plus_detail_when_lost": {
+    "calls": 2,
+    "old": 3590,
+    "new": 4150,
+    "saved": -560,
+    "saved_pct": -15.6,
+    "median_call_new": 2075.0,
+    "max_call_new": 2075,
+    "median_call_saved_pct": -15.6,
+    "worse_calls": 2,
+    "est_saved_x_later_requests": -5600
+   },
+   "budget_dropped": {
+    "calls": 2,
+    "old": 3590,
+    "new": 560,
+    "saved": 3030,
+    "saved_pct": 84.4,
+    "median_call_new": 280.0,
+    "max_call_new": 280,
+    "median_call_saved_pct": 84.4,
+    "worse_calls": 0,
+    "est_saved_x_later_requests": 30300
+   },
+   "budget_dropped_plus_detail_when_lost": {
+    "calls": 2,
+    "old": 3590,
+    "new": 4150,
+    "saved": -560,
+    "saved_pct": -15.6,
+    "median_call_new": 2075.0,
+    "max_call_new": 2075,
+    "median_call_saved_pct": -15.6,
+    "worse_calls": 2,
+    "est_saved_x_later_requests": -5600
+   },
+   "budget_dropped_plus_detail_always": {
+    "calls": 2,
+    "old": 3590,
+    "new": 4150,
+    "saved": -560,
+    "saved_pct": -15.6,
+    "median_call_new": 2075.0,
+    "max_call_new": 2075,
+    "median_call_saved_pct": -15.6,
+    "worse_calls": 2,
+    "est_saved_x_later_requests": -5600
+   }
+  },
+  "dj-single": {
+   "as_logged": {
+    "calls": 2,
+    "old": 3278,
+    "new": 272,
+    "saved": 3006,
+    "saved_pct": 91.7,
+    "median_call_new": 136.0,
+    "max_call_new": 137,
+    "median_call_saved_pct": 91.6,
+    "worse_calls": 0,
+    "est_saved_x_later_requests": 16358
+   },
+   "as_logged_plus_detail_when_lost": {
+    "calls": 2,
+    "old": 3278,
+    "new": 272,
+    "saved": 3006,
+    "saved_pct": 91.7,
+    "median_call_new": 136.0,
+    "max_call_new": 137,
+    "median_call_saved_pct": 91.6,
+    "worse_calls": 0,
+    "est_saved_x_later_requests": 16358
+   },
+   "budget_dropped": {
+    "calls": 2,
+    "old": 3278,
+    "new": 272,
+    "saved": 3006,
+    "saved_pct": 91.7,
+    "median_call_new": 136.0,
+    "max_call_new": 137,
+    "median_call_saved_pct": 91.6,
+    "worse_calls": 0,
+    "est_saved_x_later_requests": 16358
+   },
+   "budget_dropped_plus_detail_when_lost": {
+    "calls": 2,
+    "old": 3278,
+    "new": 272,
+    "saved": 3006,
+    "saved_pct": 91.7,
+    "median_call_new": 136.0,
+    "max_call_new": 137,
+    "median_call_saved_pct": 91.6,
+    "worse_calls": 0,
+    "est_saved_x_later_requests": 16358
+   },
+   "budget_dropped_plus_detail_always": {
+    "calls": 2,
+    "old": 3278,
+    "new": 3550,
+    "saved": -272,
+    "saved_pct": -8.3,
+    "median_call_new": 1775.0,
+    "max_call_new": 1948,
+    "median_call_saved_pct": -8.4,
+    "worse_calls": 2,
+    "est_saved_x_later_requests": -1497
+   }
+  }
+ },
+ "kept": {
+  "kept_new": {
+   "files": {
+    "old": 23,
+    "new": 24,
+    "lost": 0
+   },
+   "symbols": {
+    "old": 28,
+    "new": 24,
+    "lost": 4
+   },
+   "hit_lines": {
+    "old": 47,
+    "new": 79,
+    "lost": 0
+   },
+   "patch_lines": {
+    "old": 138,
+    "new": 116,
+    "lost": 32
+   }
+  },
+  "kept_compact": {
+   "files": {
+    "old": 23,
+    "new": 24,
+    "lost": 1
+   },
+   "symbols": {
+    "old": 28,
+    "new": 23,
+    "lost": 5
+   },
+   "hit_lines": {
+    "old": 47,
+    "new": 98,
+    "lost": 3
+   },
+   "patch_lines": {
+    "old": 138,
+    "new": 140,
+    "lost": 32
+   }
+  }
+ },
+ "unrecovered_after_detail": {
+  "new": {
+   "files": 0,
+   "symbols": 0,
+   "hit_lines": 0,
+   "patch_lines": 0
+  },
+  "compact": {
+   "files": 0,
+   "symbols": 0,
+   "hit_lines": 0,
+   "patch_lines": 0
+  }
+ },
+ "calls": [
+  {
+   "run": "03c38fe85b67",
+   "task": "dj-multi",
+   "tool": "ctxmap_find",
+   "query": "_filtered_relations",
+   "budget": null,
+   "later_requests": 7,
+   "tokens": {
+    "logged": 1795,
+    "old": 1795,
+    "new": 280,
+    "compact": 280,
+    "detail": 1795
+   },
+   "old_matches_log": true,
+   "kept_new": {
+    "files": {
+     "old": 2,
+     "new": 2,
+     "lost": 0
+    },
+    "symbols": {
+     "old": 4,
+     "new": 3,
+     "lost": 1
+    },
+    "hit_lines": {
+     "old": 3,
+     "new": 11,
+     "lost": 0
+    },
+    "patch_lines": {
+     "old": 3,
+     "new": 0,
+     "lost": 3
+    }
+   },
+   "kept_compact": {
+    "files": {
+     "old": 2,
+     "new": 2,
+     "lost": 0
+    },
+    "symbols": {
+     "old": 4,
+     "new": 3,
+     "lost": 1
+    },
+    "hit_lines": {
+     "old": 3,
+     "new": 11,
+     "lost": 0
+    },
+    "patch_lines": {
+     "old": 3,
+     "new": 0,
+     "lost": 3
+    }
+   },
+   "unrecovered": {
+    "new": {
+     "files": 0,
+     "symbols": 0,
+     "hit_lines": 0,
+     "patch_lines": 0
+    },
+    "compact": {
+     "files": 0,
+     "symbols": 0,
+     "hit_lines": 0,
+     "patch_lines": 0
+    }
+   },
+   "new_lost": true,
+   "compact_lost": true
+  },
+  {
+   "run": "ae53e616b32c",
+   "task": "dj-api",
+   "tool": "ctxmap_find",
+   "query": "RemovedInDjango71Warning|Django 7\\.1|django71",
+   "budget": null,
+   "later_requests": 6,
+   "tokens": {
+    "logged": 1735,
+    "old": 1735,
+    "new": 353,
+    "compact": 353,
+    "detail": 1735
+   },
+   "old_matches_log": true,
+   "kept_new": {
+    "files": {
+     "old": 4,
+     "new": 4,
+     "lost": 0
+    },
+    "symbols": {
+     "old": 4,
+     "new": 4,
+     "lost": 0
+    },
+    "hit_lines": {
+     "old": 9,
+     "new": 14,
+     "lost": 0
+    },
+    "patch_lines": {
+     "old": 10,
+     "new": 15,
+     "lost": 0
+    }
+   },
+   "kept_compact": {
+    "files": {
+     "old": 4,
+     "new": 4,
+     "lost": 0
+    },
+    "symbols": {
+     "old": 4,
+     "new": 4,
+     "lost": 0
+    },
+    "hit_lines": {
+     "old": 9,
+     "new": 14,
+     "lost": 0
+    },
+    "patch_lines": {
+     "old": 10,
+     "new": 15,
+     "lost": 0
+    }
+   },
+   "unrecovered": {
+    "new": {
+     "files": 0,
+     "symbols": 0,
+     "hit_lines": 0,
+     "patch_lines": 0
+    },
+    "compact": {
+     "files": 0,
+     "symbols": 0,
+     "hit_lines": 0,
+     "patch_lines": 0
+    }
+   },
+   "new_lost": false,
+   "compact_lost": false
+  },
+  {
+   "run": "e1869aa0c786",
+   "task": "dj-single",
+   "tool": "ctxmap_find",
+   "query": "def (create_permissions|inject_rename_contenttypes_operations|_get_all_permissions)|class RenameContentType",
+   "budget": null,
+   "later_requests": 6,
+   "tokens": {
+    "logged": 1465,
+    "old": 1465,
+    "new": 137,
+    "compact": 137,
+    "detail": 1465
+   },
+   "old_matches_log": true,
+   "kept_new": {
+    "files": {
+     "old": 1,
+     "new": 1,
+     "lost": 0
+    },
+    "symbols": {
+     "old": 0,
+     "new": 0,
+     "lost": 0
+    },
+    "hit_lines": {
+     "old": 1,
+     "new": 2,
+     "lost": 0
+    },
+    "patch_lines": {
+     "old": 0,
+     "new": 0,
+     "lost": 0
+    }
+   },
+   "kept_compact": {
+    "files": {
+     "old": 1,
+     "new": 1,
+     "lost": 0
+    },
+    "symbols": {
+     "old": 0,
+     "new": 0,
+     "lost": 0
+    },
+    "hit_lines": {
+     "old": 1,
+     "new": 2,
+     "lost": 0
+    },
+    "patch_lines": {
+     "old": 0,
+     "new": 0,
+     "lost": 0
+    }
+   },
+   "unrecovered": {
+    "new": {
+     "files": 0,
+     "symbols": 0,
+     "hit_lines": 0,
+     "patch_lines": 0
+    },
+    "compact": {
+     "files": 0,
+     "symbols": 0,
+     "hit_lines": 0,
+     "patch_lines": 0
+    }
+   },
+   "new_lost": false,
+   "compact_lost": false
+  },
+  {
+   "run": "bcd746a3319a",
+   "task": "ck-multi",
+   "tool": "ctxmap_find",
+   "query": "wrap_text|TextWrapper|textwrap",
+   "budget": null,
+   "later_requests": 5,
+   "tokens": {
+    "logged": 1690,
+    "old": 1690,
+    "new": 319,
+    "compact": 319,
+    "detail": 1690
+   },
+   "old_matches_log": true,
+   "kept_new": {
+    "files": {
+     "old": 2,
+     "new": 3,
+     "lost": 0
+    },
+    "symbols": {
+     "old": 5,
+     "new": 3,
+     "lost": 2
+    },
+    "hit_lines": {
+     "old": 7,
+     "new": 16,
+     "lost": 0
+    },
+    "patch_lines": {
+     "old": 40,
+     "new": 30,
+     "lost": 15
+    }
+   },
+   "kept_compact": {
+    "files": {
+     "old": 2,
+     "new": 3,
+     "lost": 0
+    },
+    "symbols": {
+     "old": 5,
+     "new": 3,
+     "lost": 2
+    },
+    "hit_lines": {
+     "old": 7,
+     "new": 16,
+     "lost": 0
+    },
+    "patch_lines": {
+     "old": 40,
+     "new": 30,
+     "lost": 15
+    }
+   },
+   "unrecovered": {
+    "new": {
+     "files": 0,
+     "symbols": 0,
+     "hit_lines": 0,
+     "patch_lines": 0
+    },
+    "compact": {
+     "files": 0,
+     "symbols": 0,
+     "hit_lines": 0,
+     "patch_lines": 0
+    }
+   },
+   "new_lost": true,
+   "compact_lost": true
+  },
+  {
+   "run": "131099f4348d",
+   "task": "ck-api",
+   "tool": "ctxmap_find",
+   "query": "def edit|def _edit_impl|class Editor|def edit_files|filename",
+   "budget": 3000,
+   "later_requests": 8,
+   "tokens": {
+    "logged": 2198,
+    "old": 2198,
+    "new": 2198,
+    "compact": 309,
+    "detail": 1797
+   },
+   "old_matches_log": true,
+   "kept_new": {
+    "files": {
+     "old": 2,
+     "new": 2,
+     "lost": 0
+    },
+    "symbols": {
+     "old": 2,
+     "new": 2,
+     "lost": 0
+    },
+    "hit_lines": {
+     "old": 5,
+     "new": 5,
+     "lost": 0
+    },
+    "patch_lines": {
+     "old": 4,
+     "new": 4,
+     "lost": 0
+    }
+   },
+   "kept_compact": {
+    "files": {
+     "old": 2,
+     "new": 2,
+     "lost": 0
+    },
+    "symbols": {
+     "old": 2,
+     "new": 2,
+     "lost": 0
+    },
+    "hit_lines": {
+     "old": 5,
+     "new": 10,
+     "lost": 3
+    },
+    "patch_lines": {
+     "old": 4,
+     "new": 12,
+     "lost": 0
+    }
+   },
+   "unrecovered": {
+    "new": {
+     "files": 0,
+     "symbols": 0,
+     "hit_lines": 0,
+     "patch_lines": 0
+    },
+    "compact": {
+     "files": 0,
+     "symbols": 0,
+     "hit_lines": 0,
+     "patch_lines": 0
+    }
+   },
+   "new_lost": false,
+   "compact_lost": true
+  },
+  {
+   "run": "e277ec1e0624",
+   "task": "ck-single",
+   "tool": "ctxmap_find",
+   "query": "max_length",
+   "budget": null,
+   "later_requests": 6,
+   "tokens": {
+    "logged": 1524,
+    "old": 1524,
+    "new": 119,
+    "compact": 119,
+    "detail": 1524
+   },
+   "old_matches_log": true,
+   "kept_new": {
+    "files": {
+     "old": 1,
+     "new": 1,
+     "lost": 0
+    },
+    "symbols": {
+     "old": 1,
+     "new": 1,
+     "lost": 0
+    },
+    "hit_lines": {
+     "old": 4,
+     "new": 4,
+     "lost": 0
+    },
+    "patch_lines": {
+     "old": 34,
+     "new": 28,
+     "lost": 6
+    }
+   },
+   "kept_compact": {
+    "files": {
+     "old": 1,
+     "new": 1,
+     "lost": 0
+    },
+    "symbols": {
+     "old": 1,
+     "new": 1,
+     "lost": 0
+    },
+    "hit_lines": {
+     "old": 4,
+     "new": 4,
+     "lost": 0
+    },
+    "patch_lines": {
+     "old": 34,
+     "new": 28,
+     "lost": 6
+    }
+   },
+   "unrecovered": {
+    "new": {
+     "files": 0,
+     "symbols": 0,
+     "hit_lines": 0,
+     "patch_lines": 0
+    },
+    "compact": {
+     "files": 0,
+     "symbols": 0,
+     "hit_lines": 0,
+     "patch_lines": 0
+    }
+   },
+   "new_lost": true,
+   "compact_lost": true
+  },
+  {
+   "run": "7aa50ed411c2",
+   "task": "dj-multi",
+   "tool": "ctxmap_find",
+   "query": "_filtered_relations",
+   "budget": null,
+   "later_requests": 13,
+   "tokens": {
+    "logged": 1795,
+    "old": 1795,
+    "new": 280,
+    "compact": 280,
+    "detail": 1795
+   },
+   "old_matches_log": true,
+   "kept_new": {
+    "files": {
+     "old": 2,
+     "new": 2,
+     "lost": 0
+    },
+    "symbols": {
+     "old": 3,
+     "new": 2,
+     "lost": 1
+    },
+    "hit_lines": {
+     "old": 3,
+     "new": 11,
+     "lost": 0
+    },
+    "patch_lines": {
+     "old": 3,
+     "new": 1,
+     "lost": 2
+    }
+   },
+   "kept_compact": {
+    "files": {
+     "old": 2,
+     "new": 2,
+     "lost": 0
+    },
+    "symbols": {
+     "old": 3,
+     "new": 2,
+     "lost": 1
+    },
+    "hit_lines": {
+     "old": 3,
+     "new": 11,
+     "lost": 0
+    },
+    "patch_lines": {
+     "old": 3,
+     "new": 1,
+     "lost": 2
+    }
+   },
+   "unrecovered": {
+    "new": {
+     "files": 0,
+     "symbols": 0,
+     "hit_lines": 0,
+     "patch_lines": 0
+    },
+    "compact": {
+     "files": 0,
+     "symbols": 0,
+     "hit_lines": 0,
+     "patch_lines": 0
+    }
+   },
+   "new_lost": true,
+   "compact_lost": true
+  },
+  {
+   "run": "17afc251d13c",
+   "task": "dj-api",
+   "tool": "ctxmap_find",
+   "query": "RemovedInDjango71Warning|Django 7\\.1|django71|7\\.1",
+   "budget": 4000,
+   "later_requests": 6,
+   "tokens": {
+    "logged": 1764,
+    "old": 1764,
+    "new": 1764,
+    "compact": 332,
+    "detail": 1764
+   },
+   "old_matches_log": true,
+   "kept_new": {
+    "files": {
+     "old": 4,
+     "new": 4,
+     "lost": 0
+    },
+    "symbols": {
+     "old": 4,
+     "new": 4,
+     "lost": 0
+    },
+    "hit_lines": {
+     "old": 9,
+     "new": 9,
+     "lost": 0
+    },
+    "patch_lines": {
+     "old": 10,
+     "new": 10,
+     "lost": 0
+    }
+   },
+   "kept_compact": {
+    "files": {
+     "old": 4,
+     "new": 4,
+     "lost": 0
+    },
+    "symbols": {
+     "old": 4,
+     "new": 4,
+     "lost": 0
+    },
+    "hit_lines": {
+     "old": 9,
+     "new": 14,
+     "lost": 0
+    },
+    "patch_lines": {
+     "old": 10,
+     "new": 15,
+     "lost": 0
+    }
+   },
+   "unrecovered": {
+    "new": {
+     "files": 0,
+     "symbols": 0,
+     "hit_lines": 0,
+     "patch_lines": 0
+    },
+    "compact": {
+     "files": 0,
+     "symbols": 0,
+     "hit_lines": 0,
+     "patch_lines": 0
+    }
+   },
+   "new_lost": false,
+   "compact_lost": false
+  },
+  {
+   "run": "f7929fe8e2a0",
+   "task": "dj-single",
+   "tool": "ctxmap_find",
+   "query": "def (create_permissions|_get_all_permissions|rename_permissions|inject_rename)",
+   "budget": null,
+   "later_requests": 5,
+   "tokens": {
+    "logged": 1813,
+    "old": 1813,
+    "new": 135,
+    "compact": 135,
+    "detail": 1813
+   },
+   "old_matches_log": true,
+   "kept_new": {
+    "files": {
+     "old": 1,
+     "new": 1,
+     "lost": 0
+    },
+    "symbols": {
+     "old": 1,
+     "new": 1,
+     "lost": 0
+    },
+    "hit_lines": {
+     "old": 2,
+     "new": 3,
+     "lost": 0
+    },
+    "patch_lines": {
+     "old": 0,
+     "new": 0,
+     "lost": 0
+    }
+   },
+   "kept_compact": {
+    "files": {
+     "old": 1,
+     "new": 1,
+     "lost": 0
+    },
+    "symbols": {
+     "old": 1,
+     "new": 1,
+     "lost": 0
+    },
+    "hit_lines": {
+     "old": 2,
+     "new": 3,
+     "lost": 0
+    },
+    "patch_lines": {
+     "old": 0,
+     "new": 0,
+     "lost": 0
+    }
+   },
+   "unrecovered": {
+    "new": {
+     "files": 0,
+     "symbols": 0,
+     "hit_lines": 0,
+     "patch_lines": 0
+    },
+    "compact": {
+     "files": 0,
+     "symbols": 0,
+     "hit_lines": 0,
+     "patch_lines": 0
+    }
+   },
+   "new_lost": false,
+   "compact_lost": false
+  },
+  {
+   "run": "749eb2174356",
+   "task": "ck-multi",
+   "tool": "ctxmap_focus",
+   "query": "wrap_text",
+   "budget": 3000,
+   "later_requests": 4,
+   "tokens": {
+    "logged": 2265,
+    "old": 2264,
+    "new": 2264,
+    "compact": 206,
+    "detail": 1364
+   },
+   "old_matches_log": true,
+   "kept_new": {
+    "files": {
+     "old": 2,
+     "new": 2,
+     "lost": 0
+    },
+    "symbols": {
+     "old": 2,
+     "new": 2,
+     "lost": 0
+    },
+    "hit_lines": {
+     "old": 0,
+     "new": 0,
+     "lost": 0
+    },
+    "patch_lines": {
+     "old": 0,
+     "new": 0,
+     "lost": 0
+    }
+   },
+   "kept_compact": {
+    "files": {
+     "old": 2,
+     "new": 1,
+     "lost": 1
+    },
+    "symbols": {
+     "old": 2,
+     "new": 1,
+     "lost": 1
+    },
+    "hit_lines": {
+     "old": 0,
+     "new": 0,
+     "lost": 0
+    },
+    "patch_lines": {
+     "old": 0,
+     "new": 0,
+     "lost": 0
+    }
+   },
+   "unrecovered": {
+    "new": {
+     "files": 0,
+     "symbols": 0,
+     "hit_lines": 0,
+     "patch_lines": 0
+    },
+    "compact": {
+     "files": 0,
+     "symbols": 0,
+     "hit_lines": 0,
+     "patch_lines": 0
+    }
+   },
+   "new_lost": false,
+   "compact_lost": true
+  },
+  {
+   "run": "64cf2b02faca",
+   "task": "ck-api",
+   "tool": "ctxmap_find",
+   "query": "filename",
+   "budget": 3000,
+   "later_requests": 8,
+   "tokens": {
+    "logged": 2478,
+    "old": 2478,
+    "new": 2478,
+    "compact": 299,
+    "detail": 1659
+   },
+   "old_matches_log": true,
+   "kept_new": {
+    "files": {
+     "old": 1,
+     "new": 1,
+     "lost": 0
+    },
+    "symbols": {
+     "old": 1,
+     "new": 1,
+     "lost": 0
+    },
+    "hit_lines": {
+     "old": 0,
+     "new": 0,
+     "lost": 0
+    },
+    "patch_lines": {
+     "old": 0,
+     "new": 0,
+     "lost": 0
+    }
+   },
+   "kept_compact": {
+    "files": {
+     "old": 1,
+     "new": 2,
+     "lost": 0
+    },
+    "symbols": {
+     "old": 1,
+     "new": 1,
+     "lost": 0
+    },
+    "hit_lines": {
+     "old": 0,
+     "new": 9,
+     "lost": 0
+    },
+    "patch_lines": {
+     "old": 0,
+     "new": 11,
+     "lost": 0
+    }
+   },
+   "unrecovered": {
+    "new": {
+     "files": 0,
+     "symbols": 0,
+     "hit_lines": 0,
+     "patch_lines": 0
+    },
+    "compact": {
+     "files": 0,
+     "symbols": 0,
+     "hit_lines": 0,
+     "patch_lines": 0
+    }
+   },
+   "new_lost": false,
+   "compact_lost": false
+  },
+  {
+   "run": "e565ce3b7346",
+   "task": "ck-single",
+   "tool": "ctxmap_find",
+   "query": "max_length",
+   "budget": null,
+   "later_requests": 6,
+   "tokens": {
+    "logged": 1523,
+    "old": 1523,
+    "new": 119,
+    "compact": 119,
+    "detail": 1523
+   },
+   "old_matches_log": true,
+   "kept_new": {
+    "files": {
+     "old": 1,
+     "new": 1,
+     "lost": 0
+    },
+    "symbols": {
+     "old": 1,
+     "new": 1,
+     "lost": 0
+    },
+    "hit_lines": {
+     "old": 4,
+     "new": 4,
+     "lost": 0
+    },
+    "patch_lines": {
+     "old": 34,
+     "new": 28,
+     "lost": 6
+    }
+   },
+   "kept_compact": {
+    "files": {
+     "old": 1,
+     "new": 1,
+     "lost": 0
+    },
+    "symbols": {
+     "old": 1,
+     "new": 1,
+     "lost": 0
+    },
+    "hit_lines": {
+     "old": 4,
+     "new": 4,
+     "lost": 0
+    },
+    "patch_lines": {
+     "old": 34,
+     "new": 28,
+     "lost": 6
+    }
+   },
+   "unrecovered": {
+    "new": {
+     "files": 0,
+     "symbols": 0,
+     "hit_lines": 0,
+     "patch_lines": 0
+    },
+    "compact": {
+     "files": 0,
+     "symbols": 0,
+     "hit_lines": 0,
+     "patch_lines": 0
+    }
+   },
+   "new_lost": true,
+   "compact_lost": true
+  }
+ ]
+}
