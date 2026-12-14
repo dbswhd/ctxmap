@@ -235,6 +235,8 @@ root /tmp/ctxmap-demo/tiny-service · HEAD ebf8121 feat: report formatting
 
 ## MCP
 
+**도구 정의 지연 로딩은 서버가 아니라 클라이언트가 한다.** `tools/list`는 항상 모든 도구를 돌려준다. Claude Code는 MCP 도구를 기본으로 지연 로딩하므로([tool search](https://code.claude.com/docs/en/mcp#scale-with-mcp-tool-search)) 따로 설정할 것이 없다. `ENABLE_TOOL_SEARCH`는 비우거나 `true`로 두고 이 서버에 `alwaysLoad`를 켜지 않는다. Codex와 크기는 [클라이언트별 전송 내용](docs/compact-output.md#도구-정의-로딩) 참고.
+
 ```json
 {
   "mcpServers": {
@@ -248,7 +250,7 @@ root /tmp/ctxmap-demo/tiny-service · HEAD ebf8121 feat: report formatting
 
 `initialize` / `tools/list` / `tools/call`만 구현한 경량 stdio 서버다. 노출 도구는 다섯 개다. `ctxmap_map`(root, budget), `ctxmap_focus`(target, root, detail, budget, relations, show_hidden), `ctxmap_find`(pattern, root, detail, budget), 그리고 인수인계용 `handoff_read`(root — 노트와 그 뒤의 변경을 한 번에) · `handoff_write`(root, goal, done, next_step, files, decided, open_items, forbid). 넣지 않은 칸은 직전 세션이 쓴 값을 그대로 두므로, "다음 한 수" 한 줄만 말하고 싶은 에이전트가 나머지 여섯 칸을 지우는 일은 없다. Claude Desktop·Cursor 등의 stdio 설정에 위 블록을 넣으면 된다. 프로토콜 버전은 `2024-11-05`다.
 
-MCP의 `find`와 심볼 `focus`는 **위치를 먼저** 답한다. `find`는 약 300토큰 안에 경로·줄·소유 심볼·일치 줄과 생략한 hit·심볼·파일 수를 주고, 심볼 `focus`는 정의·호출자·테스트 위치와 피호출자 이름을 준다. `detail: true`를 넣으면 전체 묶음(원문, 호출자·테스트 본문, 이력; 1,800토큰), `budget`을 넣으면 그 크기의 전체 묶음이 나온다. 파일·`경로:시작-끝` 조회와 `relations: true`, CLI는 그대로다. [기록된 호출에서 절감량과 빠지는 정보](docs/compact-output.md).
+MCP의 `find`와 심볼 `focus`는 **위치를 먼저** 답한다. `find`는 약 300토큰 안에 경로·줄·소유 심볼·일치 줄과 생략한 hit·심볼·파일 수를 주고, 심볼 `focus`는 정의·호출자·테스트 위치와 피호출자 이름을 준다. 전체 묶음(원문, 호출자·테스트 본문, 이력; 1,800토큰)은 `detail: true`로만 나온다. `budget`은 토큰 상한일 뿐이라 짧은 답을 줄일 수는 있어도 키우지 않는다. 파일·`경로:시작-끝` 조회와 `relations: true`, CLI는 그대로다. [기록된 호출에서 절감량과 빠지는 정보](docs/compact-output.md).
 
 `initialize` 응답에는 `instructions`가 함께 실린다(한 문단, 약 140토큰). 에이전트가 도구를 고르기 전에 읽는 자리라, 어떤 일이 ctxmap 몫인지(여러 파일에 걸친 심볼 추적·수정과 호출자·테스트·다운스트림), 어떤 일은 `rg`·`Read`로 끝나는지, ctxmap이 이미 준 본문을 다시 읽지 말라는 것까지 여기에 적어 둔다.
 
@@ -257,8 +259,8 @@ MCP의 `find`와 심볼 `focus`는 **위치를 먼저** 답한다. `find`는 약
 MCP를 붙이지 않고 CLI만 쓰는 에이전트라면 `CLAUDE.md`·`AGENTS.md`·`GEMINI.md` 같은 지침 파일에 아래 블록을 그대로 넣으면 된다. `.py`/`.js`/`.ts`/`.tsx`가 섞인 저장소에도 같이 통한다.
 
 ```md
-`.py`/`.js`/`.ts`/`.tsx` 심볼을 고치거나, 디버깅하려거나, 그 호출자·테스트·다운스트림까지 여러 파일에 걸쳐 봐야 할 때 `ctxmap`을 쓴다.
-`ctxmap map` → `ctxmap focus <심볼|파일>` → `ctxmap find <정규식>` 순서이고, MCP 서버를 붙였다면 같은 일을 `ctxmap_map`·`ctxmap_focus`·`ctxmap_find`로 한다.
+`ctxmap`은 의무가 아니다. `.py`/`.js`/`.ts`/`.tsx` 작업에서 여러 파일의 관계나 영향 범위(호출자·테스트·다운스트림)를 알아야 하고 `rg`·`Read`보다 도움이 될 때만 쓴다.
+필요한 도구만 골라 쓴다: 저장소 구조를 모르면 `ctxmap_map`, 아는 심볼의 관계는 `ctxmap_focus`, 위치를 모르는 검색은 `ctxmap_find`(CLI는 `ctxmap map|focus|find`). 셋을 차례로 다 부르지 않는다.
 그보다 작은 일은 `rg`·`Read`로 끝낸다. 단순 문자열·문서·경로의 위치만 찾을 때는 `rg`, 위치를 이미 아는 작은 파일 하나나 함수 하나만 읽을 때는 `Read`·`sed -n`을 직접 쓴다.
 이미 받은 본문은 다시 읽지 않는다. `ctxmap_focus`나 `ctxmap_find`가 준 심볼 본문을 `Read`·`sed`·`grep`으로 또 열지 않는다.
 ```

@@ -13,19 +13,18 @@ import json
 import sys
 from pathlib import Path
 
-from . import cli, handoff, store
+from . import cli, find, handoff, store
 
 PROTOCOL_VERSION = "2024-11-05"
 INSTRUCTIONS = (
-    "Use ctxmap when the answer spans files: changing, debugging or tracing a .py/.js/.ts/.tsx/.swift symbol "
-    "with its callers, tests or downstream. Pass the repo root as `root`; "
-    "ctxmap_map -> ctxmap_focus -> ctxmap_find. "
-    "Keep rg/Read for the smaller jobs: rg to locate plain text, docs or a path, "
-    "Read or sed -n for one small file or single function whose place you already know. "
+    # Codex lists a deferred server by the first ~300 characters: when not to call comes first.
+    "Optional. Use ctxmap only when the answer spans files (callers, tests, downstream of a "
+    ".py/.js/.ts/.tsx/.swift symbol); use rg or Read for plain text, a path or a file you already know. "
+    "Pass the repo root as `root`. Pick one: ctxmap_map (new repo), ctxmap_focus (known symbol), "
+    "ctxmap_find (search). "
     "find and symbol focus return locations; detail=true adds bodies. "
     "Never re-read a body ctxmap returned with Read, sed or grep. "
     "Use Read first for a single config or document. "
-    "Use the text preview and diff for broader traces. "
     "Other languages (Go, Rust, ...) are not indexed: read those directly. "
     "`handoff_read` at session start (skip it when the hook injected the brief), "
     "`handoff_write` before you stop."
@@ -58,7 +57,7 @@ TOOLS = [
                 "detail": {"type": "boolean", "default": False,
                            "description": "Full pack: source, snippets, history (1800 tokens)."},
                 "budget": {"type": "integer",
-                           "description": "Token budget; on a symbol it also asks for the full pack. Omit for the short answer."},
+                           "description": "Token cap only; bodies need detail=true."},
             },
             "required": ["target"],
         },
@@ -74,7 +73,7 @@ TOOLS = [
                 "detail": {"type": "boolean", "default": False,
                            "description": "Full pack: source, callers, tests, downstream (1800 tokens)."},
                 "budget": {"type": "integer",
-                           "description": "Token budget for the full pack. Omit for the short answer."},
+                           "description": "Token cap only; bodies need detail=true."},
             },
             "required": ["pattern"],
         },
@@ -150,8 +149,8 @@ def _note_body(args: dict) -> str:
 
 
 def _compact(args: dict) -> bool:
-    """Locations are the default; asking for a budget or for detail gets the full pack."""
-    return args.get("budget") is None and args.get("detail") is not True
+    """Locations are the default. Only detail=true adds bodies; a budget is just a cap."""
+    return args.get("detail") is not True
 
 
 def _call(name: str, args: dict, root: str = ".", *, session: store.UpdateSession | None = None,
@@ -161,14 +160,15 @@ def _call(name: str, args: dict, root: str = ".", *, session: store.UpdateSessio
         res = cli._map_text(root, int(args.get("budget", 1200)), source="mcp", session=session)
     elif name == "ctxmap_focus":
         relations = args.get("relations") is True
-        budget = int(args.get("budget", 256 if relations else 1800))
+        budget = int(args.get("budget", 256 if relations else 1800))  # text targets use it in both modes
         res = cli._focus_text(root, args["target"], budget, 6, 6, source="mcp",
                               relations=relations, compact=not relations and _compact(args),
                               session=focus_session or session,
                               show_hidden=args.get("show_hidden") is True)
     elif name == "ctxmap_find":
         if _compact(args):
-            res = cli._find_compact(root, args["pattern"], session=session)
+            res = cli._find_compact(root, args["pattern"], int(args.get("budget", find.COMPACT_TOKENS)),
+                                    session=session)
         else:
             res = cli._find_text(root, args["pattern"], int(args.get("budget", 1800)), 3, 3, False,
                                  "auto", source="mcp", session=session)

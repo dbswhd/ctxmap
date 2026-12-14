@@ -77,10 +77,11 @@ def _focus_text(root: str, target: str, budget: int, max_callers: int, max_calle
                                    max_callees=max_callees, budget=budget,
                                    show_hidden=show_hidden, relations=relations)
 
-    payload = build(True, 256) if compact else build(relations, budget)
+    short = min(budget, 256)  # a large budget does not grow the short answer
+    payload = build(True, short) if compact else build(relations, budget)
     if compact and payload.get("kind") != "symbol":
         compact, payload = False, build(False, budget)
-    out = render.fit(payload, 256 if compact else budget)
+    out = render.fit(payload, short if compact else budget)
     if compact:
         lines = [out["text"]]
         if payload["candidates"]:
@@ -99,11 +100,12 @@ def _focus_text(root: str, target: str, budget: int, max_callers: int, max_calle
 
 
 @store.share_listing()
-def _find_compact(root: str, pattern: str, *, session: store.UpdateSession | None = None) -> dict:
+def _find_compact(root: str, pattern: str, budget: int, *, session: store.UpdateSession | None = None) -> dict:
     t0 = time.perf_counter()
     root_path, conn, _ = _open(root, False, session)
     found = find.search(root_path, pattern)
-    text = find.compact_text(found, find.group_hits(conn, found, pattern), pattern)
+    text = find.compact_text(found, find.group_hits(conn, found, pattern), pattern,
+                             min(budget, find.COMPACT_TOKENS))
     conn.close()
     tokens = render.count_tokens(text)
     usage.record(root_path, "find", target=pattern, tokens=tokens,
