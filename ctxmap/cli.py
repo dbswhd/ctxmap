@@ -362,6 +362,20 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument("--full", action="store_true", help="rebuild the index from scratch")
     common.add_argument("--json", action="store_true", help="machine-readable output")
 
+    from .inspect_output import run
+    for name, help_text in (("read", "structure-aware UTF-8 file preview"),
+                            ("inspect", "group diagnostics and summarize git diffs")):
+        view = sub.add_parser(name, help=help_text)
+        if name == "read":
+            view.add_argument("path")
+            selector = view.add_mutually_exclusive_group()
+            selector.add_argument("--query", help="prioritize matching lines and their context")
+            selector.add_argument("--lines", help="exact 1-based START:END, bypasses budget")
+        else:
+            view.add_argument("path", nargs="?", default="-", help="file or - for stdin")
+        view.add_argument("--budget", type=int, default=2000, help="estimated tokens (min 128)")
+        view.set_defaults(func=run)
+
     m = sub.add_parser("map", parents=[common], help="one-screen repository map")
     m.add_argument("--budget", type=int, default=1200, help="token budget (default 1200)")
     m.set_defaults(func=cmd_map)

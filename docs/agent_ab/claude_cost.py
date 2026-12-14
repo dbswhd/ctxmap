@@ -36,7 +36,7 @@ def digest(text):
     return hashlib.sha256(text.encode("utf-8", "replace")).digest()
 
 
-def analyze(root, start, end):
+def analyze(root, start, end, on_result=None):
     encode = tiktoken.get_encoding("cl100k_base").encode_ordinary
     stats, tools = Counter(), defaultdict(Counter)
     bash = defaultdict(Counter)
@@ -99,6 +99,8 @@ def analyze(root, start, end):
                     else:
                         images, text = 0, body or ""
                     n = len(encode(text))
+                    if on_result:
+                        on_result(tool, head, filename, text, images)
                     tally["images"] += images
                     tally["tokens"] += n
                     if head:

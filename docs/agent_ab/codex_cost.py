@@ -86,7 +86,7 @@ class Replay:
         return 0, min(n, saving)
 
 
-def audit(files):
+def audit(files, on_result=None):
     totals, usage = Counter(), Counter()
     groups = defaultdict(Counter)
     seen, calls, sessions, turns = set(), set(), set(), set()
@@ -152,6 +152,8 @@ def audit(files):
                         totals["session_repeat_images"] += h in session_images
                         session_images.add(h)
                 n = sum(map(size, texts))
+                if on_result:
+                    on_result(names.get(p["call_id"], "unknown"), texts)
                 body = "\n".join(filter(None, map(clean, texts)))
                 exact, overlap = replay.score(body)
                 if size(body) >= 128:

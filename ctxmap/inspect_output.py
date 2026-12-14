@@ -1,0 +1,156 @@
+"""Local, line-addressable previews of files and command output."""
+from __future__ import annotations
+
+import re
+import shlex
+import sys
+import tempfile
+from collections import Counter
+from pathlib import Path
+
+from .render import count_tokens
+
+ERROR = re.compile(r"\b(?:error|failed|failure|fatal|panic|exception|traceback|\w+(?:Error|Exception))\b", re.I)
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+_VOLATILE = re.compile(r"^\s*(?:\[?\d{2}:\d{2}:\d{2}(?:[.,]\d+)?\]?\s+)?|(?<!\w)0x[\da-fA-F]+\b")
+
+
+def template(line):
+    # Preserve numbers in diagnostics (status codes, line numbers, expected values).
+    return _VOLATILE.sub("", _ANSI.sub("", line)).strip()
+
+
+def inspect_lines(lines):
+    groups, counts, diff, hunks = {}, Counter(), {}, []
+    current = None
+    in_hunk = False
+    for i, line in enumerate(lines):
+        key = template(line)
+        if key:
+            groups.setdefault(key, i)
+            counts[key] += 1
+        if line.startswith("diff --git "):
+            current = i
+            in_hunk = False
+            diff[i] = [0, 0]
+        elif line.startswith("@@ "):
+            hunks.append(i)
+            in_hunk = True
+        elif current is not None and in_hunk:
+            if line.startswith("+"):
+                diff[current][0] += 1
+            if line.startswith("-"):
+                diff[current][1] += 1
+    labels = {i: f"+{plus} -{minus}" for i, (plus, minus) in diff.items()}
+    errors, repeats = [], []
+    for key, i in groups.items():
+        if ERROR.search(key):
+            errors.append(i)
+        if counts[key] > 1:
+            repeats.append(i)
+            labels.setdefault(i, f"x{counts[key]}")
+    priority = errors + list(diff) + [0, len(lines)-1] + repeats + hunks
+    for i in errors + hunks:
+        priority.extend([i-1, i+1, i+2])
+    priority.extend(range(max(0, len(lines)-8), len(lines)))
+    priority.extend(groups.values())
+    # Context windows and tail lines must not reintroduce grouped duplicates.
+    representatives = set(groups.values())
+    return [i for i in priority if i in representatives or i in diff], labels, set(errors)
+
+
+def preview(text, *, mode, path, budget=2000, query=""):
+    """Return original text or a bounded preview. No disk access to the source."""
+    if count_tokens(text) <= budget:
+        return text
+    lines = text.split("\n")
+    if text.endswith("\n"):
+        lines.pop()
+    if mode == "read":
+        from .read import ranked_lines
+        order, labels, diagnostics = ranked_lines(lines, path, query), {}, set()
+    else:
+        order, labels, diagnostics = inspect_lines(lines)
+    if path.startswith("-"):
+        path = "./" + path
+    header = f"{mode} · {len(lines)} lines · full: ctxmap read {shlex.quote(path)} --lines 1:{len(lines)}"
+    if count_tokens(header) + 32 > budget:
+        raise ValueError("budget too small for source reference")
+    rows = {}
+    partial = set()
+    remaining = budget - count_tokens(header) - (26 if diagnostics else 15)
+    for i in dict.fromkeys(order):
+        if remaining < 6:
+            break
+        if not 0 <= i < len(lines) or not lines[i].strip():
+            continue
+        prefix = f"{i+1}" + (f" [{labels[i]}]" if i in labels else "") + ": "
+        row = prefix + lines[i].rstrip("\r") + "\n"
+        cost = count_tokens(row)
+        if cost > remaining:
+            if remaining < 45 or (rows and i not in diagnostics):
+                continue
+            # Even a one-line minified file must leave a useful, marked excerpt.
+            allowance = min(remaining, max(64, budget // 4)) if i in diagnostics else remaining
+            lo, hi = 0, min(len(lines[i]), allowance * 16)
+            while lo < hi:
+                mid = (lo + hi + 1) // 2
+                if count_tokens(prefix + lines[i][:mid] + " …[partial]\n") <= allowance:
+                    lo = mid
+                else:
+                    hi = mid - 1
+            hit = ERROR.search(lines[i]) if i in diagnostics else None
+            if hit and hit.start() >= lo:
+                start = max(0, hit.start() - 12)
+                lo = min(lo, len(lines[i])-start)
+                row = prefix + "…" + lines[i][start:start+lo] + " …[partial]\n"
+            else:
+                row = prefix + lines[i][:lo] + " …[partial]\n"
+            partial.add(i)
+            cost = count_tokens(row)
+        rows[i] = row
+        remaining -= cost
+    while True:
+        missing = len(diagnostics - (rows.keys() - partial))
+        warning = f" · {missing} diagnostic groups incomplete" if missing else ""
+        out = (f"{header} · {len(lines)-len(rows)} omitted{warning}\n"
+               + "".join(rows[i] for i in sorted(rows)))
+        if count_tokens(out) <= budget:
+            return out
+        if not rows:
+            raise ValueError("budget too small for source reference")
+        rows.popitem()
+
+
+def run(args):
+    try:
+        if args.budget < 128:
+            raise ValueError("--budget must be at least 128")
+        piped = args.path == "-"
+        source = None if piped else Path(args.path)
+        data = sys.stdin.buffer.read() if piped else source.read_bytes()
+        if b"\0" in data:
+            raise ValueError("expected UTF-8 text, got binary input")
+        text = data.decode("utf-8")
+        if getattr(args, "lines", None):
+            match = re.fullmatch(r"(\d+):(\d+)", args.lines)
+            if not match:
+                raise ValueError("--lines expects START:END")
+            start, end = map(int, match.groups())
+            rows = data.split(b"\n")
+            if start < 1 or end < start or start > len(rows)-int(data.endswith(b"\n")):
+                raise ValueError("invalid line range")
+            sys.stdout.buffer.write(b"\n".join(rows[start-1:end]) + (b"\n" if end < len(rows) else b""))
+            return 0
+        path = args.path
+        if (piped or not source.is_file()) and count_tokens(text) > args.budget:
+            with tempfile.NamedTemporaryFile(prefix="ctxmap-", suffix=".txt", delete=False) as tmp:
+                tmp.write(data)
+                path = tmp.name
+        result = preview(text, mode=args.cmd, path=path, budget=args.budget,
+                         query=getattr(args, "query", "") or "")
+        sys.stdout.buffer.write(result.encode("utf-8"))
+        return 0
+    except (OSError, ValueError) as exc:
+        print(f"ctxmap {args.cmd}: {exc}", file=sys.stderr)
+        return 2
