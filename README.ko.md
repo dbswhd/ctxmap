@@ -103,6 +103,21 @@ ctxmap usage --sessions --root ~/src/my-project             # 세션별 토큰
 환경변수 `CTXMAP_TOKENIZER=chars`를 주면 tiktoken(약 0.3초 임포트)을 건너뛰고 휴리스틱 계수(단어+구두점 ×1.05)를 쓴다. 코드 기준 평균 오차 약 7%다.
 `CTXMAP_NO_LOG=1`이면 사용 기록(`.cache/ctxmap/usage.jsonl`)을 남기지 않는다(벤치마크용).
 
+## 긴 파일과 실행 결과 읽기
+
+```sh
+ctxmap read ctxmap/cli.py --query cmd_index --budget 1500
+ctxmap read ctxmap/cli.py --lines 165:190
+git diff | ctxmap inspect
+ctxmap inspect build.log --budget 1200
+```
+
+두 명령은 UTF-8 텍스트가 예산(기본 2,000, 최소 128 추정 토큰) 안에 들어오면 그대로 출력한다. 큰 입력만 줄 번호와 생략량이 있는 발췌로 바꾼다. 색인을 만들거나 모델을 호출하지 않는다.
+
+- `read`는 지원 언어의 선언과 문서 제목을 우선한다. `--query`는 대소문자를 무시한 부분 일치와 해당 범위의 우선순위를 높인다. `--lines 시작:끝`은 양 끝을 포함하는 1부터의 원문 행 번호이며 예산을 적용하지 않는다.
+- `inspect`는 반복 행을 묶고 오류 후보, Git diff 파일별 추가·삭제 줄 수와 변경 위치를 먼저 보여 준다. 오류 후보가 빠지거나 잘리면 개수를 표시한다. 긴 파이프 입력은 사용자 전용 임시 파일로 저장한다. 출력에 적힌 경로로 다시 읽을 수 있고 사용 후 직접 지울 수 있다. 민감한 로그는 기존 파일 경로를 넘기면 사본을 만들지 않는다.
+- 파이프 앞 명령의 실패 상태가 필요하면 셸의 `set -o pipefail`을 사용한다. [이전 세션 재생 결과](docs/agent_ab/preview-replay.md)를 참고한다.
+
 ## 구조
 
 ```mermaid

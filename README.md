@@ -101,6 +101,21 @@ Each request checks Git membership and file metadata. `map` and the Python searc
 
 `CTXMAP_TOKENIZER=chars` skips the tiktoken import (about 0.3 s) and uses the heuristic. `CTXMAP_NO_LOG=1` stops writing the usage log.
 
+## Reading files and command output
+
+```sh
+ctxmap read ctxmap/cli.py --query cmd_index --budget 1500
+ctxmap read ctxmap/cli.py --lines 165:190
+git diff | ctxmap inspect
+ctxmap inspect build.log --budget 1200
+```
+
+Both commands pass UTF-8 text through unchanged within the estimated token budget (default 2,000, minimum 128). Longer results show numbered excerpts and an omission count. No index or model call is required.
+
+- `read` prioritizes declarations and headings. `--query` boosts case-insensitive substring matches and enclosing scopes. `--lines START:END` returns the exact inclusive 1-based range without a budget.
+- `inspect` groups repeated lines, prioritizes diagnostics, and shows per-file Git diff counts and hunk locations. It flags incomplete diagnostic groups. Long piped inputs remain in a private temporary file for retrieval. Remove it when finished or pass an existing file to avoid making a copy.
+- Use `set -o pipefail` when the upstream exit status matters. See the [offline replay](docs/agent_ab/preview-replay.md).
+
 ## Session handoff
 
 Long sessions are where the money goes: in one measured Claude Code workflow, sessions over 150k tokens were 35% of the requests and 89% of the context tokens. `ctxmap handoff` makes ending a session cheap, and starting the next one honest.
