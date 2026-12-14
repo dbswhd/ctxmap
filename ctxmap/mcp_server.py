@@ -17,11 +17,10 @@ from . import cli, find, handoff, store
 
 PROTOCOL_VERSION = "2024-11-05"
 INSTRUCTIONS = (
-    # Codex lists a deferred server by the first ~300 characters: when not to call comes first.
-    "Optional. Use ctxmap only when the answer spans files (callers, tests, downstream of a "
-    ".py/.js/.ts/.tsx/.swift symbol); use rg or Read for plain text, a path or a file you already know. "
-    "Pass the repo root as `root`. Pick one: ctxmap_map (new repo), ctxmap_focus (known symbol), "
-    "ctxmap_find (search). "
+    # Keep the decision point visible even in a truncated server description.
+    "Optional. Know a .py/.js/.ts/.tsx/.swift symbol? Before more rg searches for callers, tests or "
+    "downstream impact, consider ctxmap_focus. Use rg for plain text or paths and Read for a known file. "
+    "Pass the repo root as `root`. Use ctxmap_map for an unfamiliar repo or ctxmap_find to search. "
     "find and symbol focus return locations; detail=true adds bodies. "
     "Never re-read a body ctxmap returned with Read, sed or grep. "
     "Use Read first for a single config or document. "

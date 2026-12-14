@@ -318,9 +318,10 @@ Over MCP, `find` and symbol `focus` answer with **locations first**. `find` retu
 If you use the CLI without MCP, the same hint works in `CLAUDE.md`, `AGENTS.md` or `GEMINI.md`:
 
 ```md
-`ctxmap` is optional. Use it when the answer spans files — the callers, tests or downstream of a
-`.py`/`.js`/`.ts`/`.tsx` symbol — and it beats `rg` and `Read`. Call only what you need: `map` for an unfamiliar repo,
-`focus` for a known symbol, `find` for a search (MCP: `ctxmap_map`, `ctxmap_focus`, `ctxmap_find`).
+`ctxmap` is optional. Once you know a symbol in a `.py`, `.js`, `.ts`, `.tsx` or `.swift` file,
+consider `ctxmap_focus` before running more searches for callers, tests or downstream impact.
+Pass the repository root as `root`. Use `ctxmap_map` for an unfamiliar repo or `ctxmap_find` to search.
+Pick only what you need. The CLI equivalents are `ctxmap map`, `ctxmap focus` and `ctxmap find`.
 Keep `rg` and `Read` for the smaller jobs: `rg` to locate plain text, docs or a path, `Read` or `sed -n` for one small
 file or a single function whose place you already know.
 Never read a body twice: what `ctxmap_focus` or `ctxmap_find` already returned is read, so do not reopen it with `Read`,

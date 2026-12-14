@@ -259,8 +259,9 @@ MCP의 `find`와 심볼 `focus`는 **위치를 먼저** 답한다. `find`는 약
 MCP를 붙이지 않고 CLI만 쓰는 에이전트라면 `CLAUDE.md`·`AGENTS.md`·`GEMINI.md` 같은 지침 파일에 아래 블록을 그대로 넣으면 된다. `.py`/`.js`/`.ts`/`.tsx`가 섞인 저장소에도 같이 통한다.
 
 ```md
-`ctxmap`은 의무가 아니다. `.py`/`.js`/`.ts`/`.tsx` 작업에서 여러 파일의 관계나 영향 범위(호출자·테스트·다운스트림)를 알아야 하고 `rg`·`Read`보다 도움이 될 때만 쓴다.
-필요한 도구만 골라 쓴다: 저장소 구조를 모르면 `ctxmap_map`, 아는 심볼의 관계는 `ctxmap_focus`, 위치를 모르는 검색은 `ctxmap_find`(CLI는 `ctxmap map|focus|find`). 셋을 차례로 다 부르지 않는다.
+`ctxmap`은 선택 사항이다. `.py`/`.js`/`.ts`/`.tsx`/`.swift`에서 심볼 정의를 찾은 뒤 다른 파일의 호출자·테스트·영향 범위를 더 검색하려면 `rg`를 반복하기 전에 `ctxmap_focus`를 우선 고려한다.
+저장소 구조를 모르면 `ctxmap_map`, 위치를 모르면 `ctxmap_find`를 고려한다. 필요한 도구만 골라 쓴다(CLI는 `ctxmap map|focus|find`).
+MCP 호출 시 현재 저장소의 루트 경로를 `root`로 넘긴다.
 그보다 작은 일은 `rg`·`Read`로 끝낸다. 단순 문자열·문서·경로의 위치만 찾을 때는 `rg`, 위치를 이미 아는 작은 파일 하나나 함수 하나만 읽을 때는 `Read`·`sed -n`을 직접 쓴다.
 이미 받은 본문은 다시 읽지 않는다. `ctxmap_focus`나 `ctxmap_find`가 준 심볼 본문을 `Read`·`sed`·`grep`으로 또 열지 않는다.
 ```

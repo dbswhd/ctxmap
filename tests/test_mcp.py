@@ -23,7 +23,9 @@ def test_mcp_initialize_carries_instructions():
     init = mcp_server._handle({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
     text = init["result"]["instructions"]
     assert "Use Read first for a single config or document." in text
-    assert isinstance(text, str) and text.strip()
+    preview = text[:300]
+    for cue in ("Optional", "ctxmap_focus", "callers", "tests", ".swift", "rg", "Read", "`root`"):
+        assert cue in preview
     for tool in ("ctxmap_map", "ctxmap_focus", "ctxmap_find", "handoff_read", "handoff_write"):
         assert tool in text
     assert "grep" in text and "sed" in text  # says what to reach for instead
