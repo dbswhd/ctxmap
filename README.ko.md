@@ -266,6 +266,8 @@ MCP 호출 시 현재 저장소의 루트 경로를 `root`로 넘긴다.
 이미 받은 본문은 다시 읽지 않는다. `ctxmap_focus`나 `ctxmap_find`가 준 심볼 본문을 `Read`·`sed`·`grep`으로 또 열지 않는다.
 ```
 
+MCP의 기본 심볼 focus는 직접 호출한 테스트만 보여 준다. `file.py:12,19`는 같은 함수의 두 호출 위치다. 간접 테스트 후보는 `relations=true`, 소스와 주변 문맥은 `detail=true`로 확인한다.
+
 ## `ui` — 에이전트가 받는 것을 브라우저에서
 
 ```bash

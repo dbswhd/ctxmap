@@ -1,6 +1,6 @@
 """tree-sitter based symbol / edge extraction for Python, JavaScript, TypeScript and Swift.
 
-One parse per file yields:
+Parsing each file yields:
   * symbols - the module itself plus every def/class/method (kind, line span, signature)
   * edges   - calls, imports, inherits  (src is an index into the symbol list)
 
@@ -39,7 +39,7 @@ def detect_lang(path: str) -> str | None:
 
 
 # Bump when extraction rules change: `store.update` rebuilds an index made by another version.
-EXTRACTOR = 12
+EXTRACTOR = 13
 
 
 def family(path: str) -> str:
@@ -524,6 +524,24 @@ JSONDecoder JSONEncoder Date Calendar Locale NSWorkspace UIApplication NSApplica
 """.split())
 
 
+# A generic at the end of a tuple metatype, e.g. (Int, Result<[T], Error>).self,
+# can make tree-sitter-swift consume subsequent declarations as call arguments.
+_SWIFT_TUPLE_GENERIC = re.compile(rb"(\([\w., \t\[\]]+,[ \t]*[\w.]+)<[\w., \t\[\]?]+>(?=\)\.self\b)")
+
+
+def _swift_recover(parser, root, source: bytes):
+    # Mask only type arguments. Keep byte offsets and source lines for edge extraction.
+    masked = _SWIFT_TUPLE_GENERIC.sub(lambda m: m[1] + b" " * (len(m[0]) - len(m[1])), source)
+    if masked == source:
+        return root
+
+    def errors(node):
+        return int(node.is_error or node.is_missing) + sum(errors(c) for c in node.children if c.has_error)
+
+    candidate = parser.parse(masked).root_node
+    return candidate if errors(candidate) < errors(root) else root
+
+
 def _swift_type_name(node) -> str:
     n = node.child_by_field_name("name")
     return _ntext(n).split("<", 1)[0].strip() if n is not None else ""
@@ -792,6 +810,8 @@ def extract(source: bytes, lang: str, rel_path: str) -> tuple[list[RawSymbol], l
     if lang == "python":
         _defs_py(root, "", defs)
     elif lang == "swift":
+        if root.has_error:
+            root = _swift_recover(parser, root, source)
         _defs_swift(root, "", defs)
     else:
         _defs_js(root, "", defs)

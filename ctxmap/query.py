@@ -687,10 +687,8 @@ def _callers(conn: sqlite3.Connection, name: str, skip_id: int | None, exclude_t
     defs = [_row(r) for r in conn.execute(
         "SELECT * FROM symbols WHERE name=? AND kind<>'module' ORDER BY file, start_line, id", (name,),
     )] if method else []
-    out, seen, dropped = [], set(), {}
+    out, seen, dropped = [], {}, {}
     for r in explicit + rows:
-        if r["id"] in seen:
-            continue
         if exclude_tests and _is_test_file(r["file"]):
             continue
         if strict and prefer_file and not r.get("import_alias") and not _import_related(conn, r["file"], prefer_file):
@@ -702,10 +700,16 @@ def _callers(conn: sqlite3.Connection, name: str, skip_id: int | None, exclude_t
             if resolved is None or resolved["id"] != target["id"]:
                 dropped.setdefault(r["id"], r)
                 continue
-        seen.add(r["id"])
-        out.append(r)
+        # Group only after resolving each receiver. One function can call
+        # two different methods with the same name on separate lines.
+        if r["id"] not in seen:
+            seen[r["id"]] = set()
+            out.append(r)
+        seen[r["id"]].add(r["call_line"])
+    for row in out:
+        row["call_lines"] = sorted(seen[row["id"]])
     if stats is not None:
-        rejected = [row for key, row in dropped.items() if key not in seen]
+        rejected = [row for key, row in dropped.items() if key not in seen and not _is_test_file(row["file"])]
         stats["name_only"] = stats.get("name_only", 0) + len(rejected)
         if "candidates" in stats:
             stats["candidates"].extend(rejected)
@@ -905,16 +909,25 @@ def _add_history(root, rel, budget, title, sub, sections):
             f"  {c['hash']} {c['date']} {c['subject'][:70]}" for c in log)))
 
 
-def _locations(callers, tests, max_callers, hint):
+def _site(row):
+    return f"{row['qualname']}  {row['file']}:" + ",".join(map(str, row["call_lines"]))
+
+
+def _locations(callers, tests, max_callers, hint, *, relations=False):
     compact = {}
     if callers or hint:
-        compact["callers"] = "\n".join([f"## Callers ({len(callers)}{hint}) · locations"] + [
-            f"### {c['qualname']}  {c['file']}:{c['call_line']}" for c in callers[:max_callers]
+        compact["callers"] = "\n".join([f"## Callers ({len(callers)}{hint})"] + [
+            "### " + _site(c) for c in callers[:max_callers]
         ])
     if tests:
-        compact["tests"] = "\n".join([f"## Tests ({len(tests)}) · locations"] + [
-            f"### {t['qualname']}  {t['file']}:{t['start_line']}" for t in tests
-        ])
+        lines = []
+        for t in tests:
+            if relations and t.get("call_lines"):
+                lines.append("### " + _site(t) + " [direct]")
+            else:
+                label = "direct" if t.get("call_lines") else "related"
+                lines.append(f"### {t['qualname']}  {t['file']}:{t['start_line']} [{label}]")
+        compact["tests"] = "\n".join(["## Tests", *lines])
     return compact
 
 
@@ -944,6 +957,7 @@ def focus_payload(
     budget: int | None = None,
     show_hidden: bool = False,
     relations: bool = False,
+    direct_tests_only: bool = False,
 ) -> dict:
     root = Path(root).resolve()
     kind, obj, candidates = resolve(conn, target)
@@ -1050,11 +1064,19 @@ def focus_payload(
         sym = obj
         rel = sym["file"]
         stats: dict = {"candidates": []} if show_hidden else {}
-        callers = _callers(conn, sym["name"], sym["id"], prefer_file=rel, strict=True, stats=stats)
+        sites = _callers(conn, sym["name"], sym["id"], exclude_tests=False,
+                         prefer_file=rel, strict=True, stats=stats)
+        callers = [c for c in sites if not _is_test_file(c["file"])]
+        tests = [c for c in sites if _is_test_file(c["file"])][:max_tests]
+        if not direct_tests_only and len(tests) < max_tests:
+            direct = {t["id"] for t in tests}
+            related = tests_for(conn, sym, limit=max_tests)
+            tests.extend({**t, "related": True} for t in related if t["id"] not in direct)
+            tests = tests[:max_tests]
         callees = _callees(conn, sym["id"])
-        tests = tests_for(conn, sym, limit=max_tests)
         hidden = stats.get("candidates")
-        compact = _locations(callers, tests, max_callers, _caller_hint(stats.get("name_only"), hidden))
+        compact = _locations(callers, tests, max_callers, _caller_hint(stats.get("name_only"), hidden),
+                             relations=relations)
         if relations:
             sections.extend(compact.items())
             if hidden:
@@ -1129,7 +1151,7 @@ def _neighbour_sections(conn, root, callers, callees, max_callers, max_callees, 
             tag = f" [via {c['target_name']}]" if c.get("target_name") else ""
             if c.get("import_alias"):
                 tag += " [import alias]"
-            blocks.append(f"### {c['qualname']}  {c['file']}:{c['call_line']} (call site){tag}\n```\n{snip}\n```")
+            blocks.append(f"### {_site(c)} (call site){tag}\n```\n{snip}\n```")
         total = len(unique_callers)
         mixed = {bool(c.get("import_alias")) for c in shown_callers} == {False, True}
         heading = f"## Callers ({total}{hint})"
@@ -1187,7 +1209,11 @@ def _tests_section(root, tests: list[dict]) -> str:
         hops[t.get("hop", 1)] = hops.get(t.get("hop", 1), 0) + 1
         lines = read_lines(root, t["file"])
         snip = numbered(lines, t["start_line"], min(t["end_line"], t["start_line"] + 11))
-        via = f"  [via {t['via']}]" if t.get("via") else ""
+        via = "  [related]" if t.get("related") else ""
+        if t.get("call_lines"):
+            via = "  [direct calls: " + ",".join(map(str, t["call_lines"])) + "]"
+        elif t.get("via"):
+            via = f"  [related] [via {t['via']}]"
         blocks.append(
             f"### {t['qualname']}  {t['file']}:{t['start_line']}-{t['end_line']}{via}\n"
             f"```\n{snip}\n```"

@@ -75,21 +75,24 @@ def _focus_text(root: str, target: str, budget: int, max_callers: int, max_calle
     def build(relations: bool, budget: int) -> dict:
         return query.focus_payload(root_path, conn, target, check, max_callers=max_callers,
                                    max_callees=max_callees, budget=budget,
-                                   show_hidden=show_hidden, relations=relations)
+                                   show_hidden=show_hidden, relations=relations, direct_tests_only=compact)
 
     short = min(budget, 256)  # a large budget does not grow the short answer
     payload = build(True, short) if compact else build(relations, budget)
     if compact and payload.get("kind") != "symbol":
         compact, payload = False, build(False, budget)
-    out = render.fit(payload, short if compact else budget)
+    out = render.fit(payload, short if compact else budget, telemetry=not compact)
     if compact:
-        lines = [out["text"]]
+        lines = []
         if payload["candidates"]:
             lines.append("also matched: " + ", ".join(
                 f"{c['qualname']} {c['file']}:{c['start_line']}" for c in payload["candidates"][:3]))
-        lines.append("more: detail=true (source, callers, tests, history)")
-        out["text"] = "\n".join(lines)
-        out["tokens"] = render.count_tokens(out["text"])
+        lines.append("detail=true for source")
+        for line in lines:
+            candidate = out["text"] + "\n" + line
+            size = render.count_tokens(candidate)
+            if size <= short:
+                out["text"], out["tokens"] = candidate, size
     out["check"] = check
     out["target"] = payload.get("target")
     out["kind"] = payload.get("kind")

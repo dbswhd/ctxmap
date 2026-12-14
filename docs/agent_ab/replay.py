@@ -117,8 +117,8 @@ def shown_lines(text):
                 re.match(r"## (\S+) · \d+ hits? \(line ([^)]*)\)", line):
             path = match[1]
             seen.setdefault(path, set()).update(int(n) for n in re.findall(r"\d+", match[2]))
-        elif match := re.match(r"(?:### | {2}→ ).*?(\S+\.\w+):(\d+)", line):
-            seen.setdefault(match[1], set()).add(int(match[2]))
+        elif match := re.match(r"(?:### | {2}→ ).*?(\S+\.\w+):(\d+(?:,\d+)*)", line):
+            seen.setdefault(match[1], set()).update(map(int, match[2].split(",")))
             path = None
         elif path and (match := re.match(r"\s*(\d+)\| ", line)):
             seen[path].add(int(match[1]))

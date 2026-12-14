@@ -63,3 +63,35 @@ def test_focus_symbol_is_compact_and_files_and_ranges_are_not(repo):
     assert "def parse(text):" in call(repo, "ctxmap_focus", target="app/core.py")
     assert "def parse(text):" in call(repo, "ctxmap_focus", target="app/core.py:4-6")
     assert "not found" in call(repo, "ctxmap_focus", target="nothing_at_all")
+
+
+def test_focus_preserves_repeated_calls_and_separates_indirect_tests(repo):
+    write(repo, "app/repeat.py", """def leaf(): pass
+def wrap():
+    leaf()
+    leaf()
+""")
+    write(repo, "tests/test_repeat.py", """from app.repeat import leaf, wrap
+def test_direct():
+    leaf()
+    leaf()
+def test_indirect():
+    wrap()
+""")
+    short = call(repo, "ctxmap_focus", target="leaf")
+    assert "wrap  app/repeat.py:3,4" in short
+    assert "test_direct  tests/test_repeat.py:3,4" in short
+    assert "test_indirect" not in short and "[tokens" not in short
+    relations = call(repo, "ctxmap_focus", target="leaf", relations=True)
+    assert "test_direct  tests/test_repeat.py:3,4 [direct]" in relations
+    assert "test_indirect  tests/test_repeat.py:5 [related]" in relations
+    detail = call(repo, "ctxmap_focus", target="leaf", detail=True)
+    assert "[direct calls: 3,4]" in detail
+    assert "test_indirect" in detail and "[related] [via wrap]" in detail
+    assert render.count_tokens(call(repo, "ctxmap_focus", target="leaf", budget=40)) <= 40
+
+
+def test_focus_excludes_import_only_tests(repo):
+    write(repo, "app/example.py", "def unused(): pass\n")
+    write(repo, "tests/test_import.py", "from app.example import unused\n")
+    assert "test_import.py" not in call(repo, "ctxmap_focus", target="unused")

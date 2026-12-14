@@ -62,7 +62,7 @@ def _truncate(text: str, accepts) -> str:
     return cut[:newline] if newline > len(cut) * 0.65 and accepts(cut[:newline]) else cut
 
 
-def fit(payload: dict, budget: int, must_keep: int | None = None, *, details: bool = False) -> dict:
+def fit(payload: dict, budget: int, must_keep: int | None = None, *, details: bool = False, telemetry: bool = True) -> dict:
     """Render ordered sections, keeping the final text within the token budget."""
     budget = max(0, budget)
     if must_keep is None:
@@ -166,7 +166,7 @@ def fit(payload: dict, budget: int, must_keep: int | None = None, *, details: bo
         text = with_footer
     plain = append(text, note)
     tokens = count_tokens(plain)
-    if text:
+    if text and telemetry:
         label = f" / {budget:,} · {tokenizer_name()}]" + (f" {note}" if note else "")
         guess = count_tokens(append(text, f"[tokens ~{tokens:,}{label}"))
         candidate = append(text, f"[tokens ~{guess:,}{label}")

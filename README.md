@@ -328,6 +328,8 @@ Never read a body twice: what `ctxmap_focus` or `ctxmap_find` already returned i
 `sed` or `grep`.
 ```
 
+Default MCP symbol focus lists direct test calls. A location like `file.py:12,19` identifies two call sites in one function. Use `relations=true` for related test candidates or `detail=true` for source and context.
+
 ## The viewer
 
 ```bash

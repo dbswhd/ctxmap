@@ -43,7 +43,7 @@ TOOLS = [
     },
     {
         "name": "ctxmap_focus",
-        "description": "A symbol answers with its location, callers, tests and callee names; detail=true adds source and history. A file or path:start-end answers with its text. relations=true is the bare location list.",
+        "description": "A symbol returns its definition, caller lines, direct test calls and callee names. relations=true includes related tests. detail=true adds source, related tests and history. A file or path:start-end returns text.",
         "inputSchema": {
             "type": "object",
             "properties": {
