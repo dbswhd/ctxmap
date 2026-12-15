@@ -42,6 +42,8 @@ NEIGHBOURS = 6  # callers / callees / tests carried to the inspector
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
 MAP_BUDGET, FOCUS_BUDGET = 1200, 1800  # `ctxmap map` / `ctxmap focus`의 기본 예산과 같게
+MAX_PACK_BUDGET = 14400
+MAX_MINIMAP_ROWS = 2048
 PINNED_NEIGHBOURS = 50  # 변경 심볼은 영향 확인이 목적이라 더 길게 싣는다
 MAX_CHANGED_FILES = 100
 STATIC_DIR = Path(__file__).resolve().parent / "ui_static"
@@ -367,7 +369,7 @@ def graph(root, max_nodes: int = MAX_NODES, modified: set[str] | None = None,
     }
 
 
-def pack(root, target: str = "") -> dict:
+def pack(root, target: str = "", budget: int = 0) -> dict:
     """에이전트가 받을 글: 대상이 없으면 `ctxmap map`, 있으면 `ctxmap focus <target>`.
 
     색인은 읽기만 하고(`mode=ro`) 다시 만들지 않는다. 섹션마다 토큰과 예산 안에 들었는지를 같이 준다.
@@ -378,7 +380,7 @@ def pack(root, target: str = "") -> dict:
     db = db_path(root)
     if not db.is_file():
         return {"available": False, "reason": "missing"}
-    budget = FOCUS_BUDGET if target else MAP_BUDGET
+    budget = max(FOCUS_BUDGET if target else MAP_BUDGET, min(budget, MAX_PACK_BUDGET))
     try:
         conn = _connect(db)
         try:
@@ -394,16 +396,32 @@ def pack(root, target: str = "") -> dict:
     # ui는 색인을 갱신하지 않으므로 증분 검사 줄 대신 그 사실을 적는다
     payload["footer"] = re.sub(r"\[index\][^\n]*", "[index] ui preview · read-only, not re-indexed", payload["footer"])
     fit = render.fit(payload, budget, must_keep=None if target else 0, details=True)
+    sym = payload.get("symbol")
+    retry = min(budget * 2, MAX_PACK_BUDGET) if fit["trimmed"] and budget < MAX_PACK_BUDGET else None
     return {"available": True, "cmd": "focus" if target else "map", "target": target,
             "kind": payload.get("kind"), "text": fit["text"], "tokens": fit["tokens"], "budget": budget,
-            "sections": fit["section_details"],
-            "resolved": _resolved(payload) if payload.get("kind") == "symbol" else None}
+            "sections": fit["section_details"], "retry_budget": retry,
+            "resolved": {"file": sym["file"], "line": sym["start_line"]} if sym else None,
+            "minimap": _minimap(root, sym, fit["section_details"]) if sym else None}
 
 
-def _resolved(payload: dict) -> dict | None:
-    """focus가 실제로 고른 정의(이름이 여럿일 때 화면에서 고른 것과 다를 수 있다)."""
-    m = re.search(r"· (\S+?):(\d+)-(\d+)", payload.get("title", ""))
-    return {"file": m.group(1), "line": int(m.group(2))} if m else None
+def _minimap(root: Path, sym: dict, sections: list[dict]) -> dict | None:
+    """선택된 정의의 행 모양만 보내고, 실제 팩의 Source에 남은 행을 표시한다."""
+    from . import query
+
+    start, end = sym["start_line"], sym["end_line"]
+    lines = query.read_lines(root, sym["file"])
+    if not 1 <= start <= end <= len(lines):
+        return None
+    rows = []
+    for line in lines[start - 1:min(end, start - 1 + MAX_MINIMAP_ROWS)]:
+        visible = line[:160].expandtabs(4)[:160]
+        rows.append([len(visible) - len(visible.lstrip()), len(visible.strip())])
+    source = next((s["text"] for s in sections if s["name"] == "source"), "")
+    # render.fit keeps a prefix. Only the source gutter, not caller snippets, counts.
+    numbers = [int(n) for n in re.findall(r"^ *(\d+)\|", source, re.M)]
+    return {"start": start, "end": end, "rows": rows,
+            "included": [[numbers[0], numbers[-1]]] if numbers else []}
 
 
 # ---------- 최근 커밋의 변경 심볼 ----------
@@ -572,19 +590,36 @@ def render_page() -> bytes:
     v = hashlib.sha1(b"".join((STATIC_DIR / n).read_bytes() for n in ("ctxmap.js", "ctxmap.css"))).hexdigest()[:10]
     return """<!doctype html>
 <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="color-scheme" content="light dark"><title>ctxmap</title>
+<meta name="color-scheme" content="light"><title>ctxmap</title>
 <link rel="stylesheet" href="/static/ctxmap.css?v=__V__"><script src="/static/ctxmap.js?v=__V__" defer></script></head>
 <body>
+<svg width="0" height="0" aria-hidden="true" style="position:absolute">
+<symbol id="i-file" viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5zM14 3v6h5"/></symbol>
+<symbol id="i-copy" viewBox="0 0 24 24"><path d="M9 9h11v12H9zM15 6V3H4v12h2"/></symbol>
+<symbol id="i-next" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+</svg>
+<header class="top">
+<b class="mark"><svg viewBox="0 0 24 24" class="icon" aria-hidden="true">
+<path d="M5 6L19 19M5 18L19 5"/><g fill="currentColor" stroke="none">
+<circle cx="5" cy="6" r="2.7"/><circle cx="5" cy="18" r="2.7"/><circle cx="12" cy="12" r="2.7"/>
+<circle cx="19" cy="5" r="2.7"/><circle cx="19" cy="19" r="2.7"/></g></svg>ctxmap</b>
+<select id="repo" aria-label="저장소"></select>
+<label class="search"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+<input id="q" type="search" placeholder="심볼 검색" aria-label="심볼 검색, Enter로 이동" autocomplete="off" spellcheck="false">
+<kbd id="match">/</kbd></label>
+<button type="button" id="recent" aria-pressed="false"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+<path d="M4 6a9 9 0 1 1-1 9M3 2v5h5M12 7v5l4 2"/></svg>최근 커밋</button>
+</header>
 <main>
 <section class="stage">
-<header class="top">
-<b class="mark">ctxmap</b>
-<select id="repo" aria-label="레포"></select>
-<input id="q" type="search" placeholder="심볼 이름 + Enter" aria-label="심볼 찾기" autocomplete="off" spellcheck="false">
-<button type="button" id="recent">최근 커밋</button>
-</header>
-<canvas id="graph" aria-label="심볼 그래프. 노드를 누르면 그 심볼의 focus 팩이 오른쪽에 나온다"></canvas>
-<ul id="key" aria-label="노드 색: 파일" hidden></ul><p class="hint" id="hint">불러오는 중…</p>
+<canvas id="graph" aria-label="심볼 그래프. 노드를 누르면 해당 심볼의 팩이 열립니다"></canvas>
+<p class="hint" id="hint">불러오는 중…</p>
+<div class="zoom">
+<button type="button" id="out" aria-label="축소">−</button><span id="scale">100%</span>
+<button type="button" id="in" aria-label="확대">+</button>
+<button type="button" id="fit" aria-label="전체 보기"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+<path d="M3 8V3h5M16 3h5v5M3 16v5h5M16 21h5v-5"/></svg></button>
+</div>
 </section>
 <aside class="pack" id="pack" aria-live="polite"></aside>
 </main>
@@ -661,7 +696,11 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json({"available": False, "reason": "unknown"})
         if (query.get("view") or [""])[0] == "changes":  # 앞단 중계가 아는 경로가 세 개뿐이라 pack에 싣는다
             return self._json(changes(Path(repo["path"])))
-        return self._json(pack(Path(repo["path"]), (query.get("target") or [""])[0].strip()))
+        try:
+            budget = int((query.get("budget") or [0])[0])
+        except ValueError:
+            budget = 0
+        return self._json(pack(Path(repo["path"]), (query.get("target") or [""])[0].strip(), budget))
 
     def _json(self, data, status: int = 200):
         body = json.dumps(data, ensure_ascii=False).encode()

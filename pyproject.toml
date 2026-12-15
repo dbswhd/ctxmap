@@ -37,7 +37,7 @@ dependencies = [
 tokens = ["tiktoken>=0.7"]
 rg = ["ripgrep>=14"]          # puts a real `rg` binary on the venv PATH for `ctxmap find`
 dev = ["pytest>=8"]
-docs = ["pillow>=10", "numpy>=1.26"]   # only for docs/make_preview.py
+docs = ["playwright>=1.45"]   # only for docs/make_preview.py
 
 [project.scripts]
 ctxmap = "ctxmap.cli:main"

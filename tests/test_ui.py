@@ -99,6 +99,38 @@ def test_pack_drops_sections_past_the_budget(indexed, monkeypatch):
     assert all(s["text"] in f["text"] if s["kept"] else not s["text"] for s in f["sections"])
 
 
+def test_pack_retry_budget_is_bounded(server, monkeypatch):
+    srv, repo = server
+    monkeypatch.setattr(ui, "FOCUS_BUDGET", 60)
+    url = f"/api/pack?repo={repo.name}&target=parse"
+    for value in ("bad", "-1", "20"):
+        _, first = get_json(srv, url + "&budget=" + value)
+        assert first["budget"] == 60 and first["retry_budget"] == 120
+    _, retry = get_json(srv, url + "&budget=120")
+    assert retry["budget"] == 120 and first["tokens"] < retry["tokens"] <= 120
+    _, maximum = get_json(srv, url + "&budget=999999")
+    assert maximum["budget"] == ui.MAX_PACK_BUDGET and maximum["retry_budget"] is None
+    _, overview = get_json(srv, f"/api/pack?repo={repo.name}&budget=2400")
+    assert overview["budget"] == 2400 and overview["minimap"] is None
+
+
+def test_minimap_uses_resolved_source_and_rejects_symlinks(indexed, tmp_path, monkeypatch):
+    repo, conn, _ = indexed
+    path = repo / "with space.py"
+    path.write_text("\n\ndef shape():\n\tvalue = 3\n\n\treturn value\n")
+    store.update(repo, conn)
+    result = ui.pack(repo, "shape")
+    assert result["resolved"] == {"file": path.name, "line": 3}
+    assert result["minimap"] == {"start": 3, "end": 6, "included": [[3, 6]],
+                                 "rows": [[0, 12], [4, 9], [0, 0], [4, 12]]}
+    monkeypatch.setattr(ui, "MAX_MINIMAP_ROWS", 2)
+    assert ui.pack(repo, "shape")["minimap"]["rows"] == [[0, 12], [4, 9]]
+    other = tmp_path / "other.py"
+    path.rename(other)
+    path.symlink_to(other)
+    assert ui.pack(repo, "shape")["minimap"] is None
+
+
 def test_pack_only_exposes_the_rendered_part_of_truncated_source(indexed, monkeypatch):
     repo, conn, _ = indexed
     body = "    total += 12345\n" * 80
@@ -110,6 +142,10 @@ def test_pack_only_exposes_the_rendered_part_of_truncated_source(indexed, monkey
     assert source["truncated"] and source["kept"]
     assert source["text"] in pack["text"] and body not in source["text"]
     assert pack["tokens"] <= pack["budget"]
+    shown = re.findall(r"^ *(\d+)\|", source["text"], re.M)
+    assert pack["minimap"]["included"] == [[1, int(shown[-1])]]
+    assert int(shown[-1]) < len(pack["minimap"]["rows"]) == 83
+    assert "return total" not in json.dumps(pack)
 
 
 def test_viewer_never_writes_to_the_index(server):
@@ -332,20 +368,20 @@ const requests = [];
 const sandbox = {
   document: {
     querySelector: (id) => elements[id] ??= {
-      addEventListener: noop, classList: {remove: noop},
+      addEventListener: noop, setAttribute: noop, classList: {remove: noop},
       getContext: () => ({setTransform: noop, clearRect: noop}),
     },
     addEventListener: noop,
   },
   window: {matchMedia: () => ({addEventListener: noop})},
   getComputedStyle: () => ({getPropertyValue: () => ""}),
-  ResizeObserver: class { observe() {} },
+  ResizeObserver: class { observe() {} disconnect() {} },
   fetch: (url) => new Promise((resolve, reject) => requests.push({
     url, reject, finish: (data) => resolve({ok: true, json: async () => data}),
   })),
 };
 const js = require("node:fs").readFileSync(process.argv[2], "utf8");
-vm.runInNewContext(js.replace('  window.addEventListener("load", init);', "  globalThis.viewer = {load, state, selectNode};"), sandbox);
+vm.runInNewContext(js.replace('  window.addEventListener("load", init);', "  globalThis.viewer = {load, state, selectNode, renderPack};"), sandbox);
 const {load, state, selectNode} = sandbox.viewer;
 const graph = (repo) => ({available: true, nodes: [], links: [], repo});
 const finishPack = (index, marker) => requests[index].finish({
@@ -382,6 +418,19 @@ const flush = () => new Promise(setImmediate);
   requests[7].reject(new Error("late map failure"));
   await flush();
   assert.match(elements["#pack"].innerHTML, /current focus/);
+
+  const html = sandbox.viewer.renderPack({
+    available: true, tokens: 99, budget: 100, retry_budget: 200,
+    minimap: {start: 11, end: 13, rows: [[0, 10], [2, 4], [2, 6]], included: [[11, 12]]},
+    sections: [{name: "source", kept: true, text: "## Source\n11| def total():\n12|   # <img src=x>"},
+               {name: "tests", kept: false, tokens: 15}],
+  }, {file: "a.py", line: 11, name: "total"});
+  assert.match(html, /class="minimap"/);
+  assert.match(html, /1줄 생략/);
+  assert.match(html, /200 토큰으로 다시 보기/);
+  assert.match(html, /토큰 한도로 테스트 제외/);
+  assert.doesNotMatch(html, /<img/);
+  assert.match(html, /&lt;img/);
 })();
 """, text=True, timeout=10)
 

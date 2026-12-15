@@ -59,7 +59,7 @@ python3 -m venv .venv
 .venv/bin/python -m pip install -e ".[tokens,dev]"
 ```
 
-Extras: `tokens` adds tiktoken, `rg` puts a ripgrep binary inside the virtualenv, `dev` adds pytest, `docs` adds Pillow and numpy for regenerating the preview images. Python 3.11 or newer.
+Extras: `tokens` adds tiktoken, `rg` puts a ripgrep binary inside the virtualenv, `dev` adds pytest, `docs` adds Playwright for capturing the viewer. Python 3.11 or newer.
 
 ## Quick start
 
@@ -353,13 +353,17 @@ ctxmap ui --root . --port 9000 --no-open
 ctxmap ui --root . --host 0.0.0.0       # reachable from another machine on the same network
 ```
 
-![spotlight on one symbol: its callers, downstream and tests stay, everything else fades](docs/preview-spotlight.png)
+![Selected symbol with its call graph and included source](docs/preview-spotlight.png)
 
 The right-hand side is what the agent gets. With nothing selected it shows the `ctxmap map` pack (1,200-token budget); a click on a node shows that symbol's `ctxmap focus` pack (1,800 tokens; a module node gives the file's pack). It shows how many tokens went in, each section's tokens and whether it fit or was dropped past the budget, and a kept section opens to its text. When a name has several definitions and calling it by name would pick a different one, the panel says so.
 
 The viewer only reads. `.cache/ctxmap/index.db` is opened with `mode=ro` — a missing index is not created and a missing `.cache/ctxmap/` directory is not made — and the viewer's `git` calls run with `GIT_OPTIONAL_LOCKS=0` so they cannot touch the git index. Packs are built from the current index without re-indexing. A read that fails leaves an empty screen instead of a repair.
 
-The graph takes hub symbols and files you are editing as seeds, then grows to 180 nodes. A node's colour is its file: the eight files with the most symbols get their own hue, other files are grey and tests pale grey, with a key in the bottom-left; an edge takes the colour of the calling file. A click keeps the selected symbol's callers, callees and tests and fades the rest; arrowheads on its edges say which way the call goes. Typing in the search box dims everything that does not match, `Enter` / `Shift+Enter` step through the matches by degree, and `Esc` drops the selection and returns the panel to the map pack. Labels are drawn after every node so a node never covers a name, a crowded label loses to a hub, and hovering one shows its `file:line`. Edges are drawn from names, so a name that cannot be found in the same file is only linked inside the same language family: Python's `dict.get()` never connects to a JavaScript `get`. Four HTTP routes exist — `/`, `/api/repos`, `/api/graph?repo=<name>`, `/api/pack?repo=<name>[&target=<symbol>]` — and anything else is a 404. `ctxmap ui` imports `http.server` only when it runs, so the other subcommands never load it.
+The graph takes hub symbols and files you are editing as seeds, then grows to 180 nodes. Larger nodes have more connections. Hollow circles mark modules and blue outlines mark files being edited. Select a symbol to highlight its callers, callees and tests in blue. Use the wheel or zoom controls to change scale and double-click to fit the graph.
+
+**팩 복사** copies the pack text. The bar shows tokens used against the budget. The code minimap shows included lines in blue and omitted lines in grey, up to the first 2,048 lines. Click or drag to navigate the included source. When the pack is trimmed, the bottom action retries with a larger budget, up to 14,400 tokens.
+
+Typing in the search box dims everything that does not match, `Enter` / `Shift+Enter` step through the matches by degree, and `Esc` drops the selection and returns the panel to the map pack. Labels are drawn after every node so a node never covers a name, a crowded label loses to a hub, and hovering one shows its `file:line`. Edges are drawn from names, so a name that cannot be found in the same file is only linked inside the same language family: Python's `dict.get()` never connects to a JavaScript `get`. Four HTTP routes exist — `/`, `/api/repos`, `/api/graph?repo=<name>`, `/api/pack?repo=<name>[&target=<symbol>]` — and anything else is a 404. `ctxmap ui` imports `http.server` only when it runs, so the other subcommands never load it.
 
 ## What is not indexed
 
@@ -384,12 +388,13 @@ Calls into the standard library make no edge: a call on a name a standard-librar
 .venv/bin/python -m pytest tests -q          # 202 tests
 .venv/bin/python bench.py .                  # the numbers above
 python samples/make_samples.py               # regenerate samples/ from a throwaway demo project
+python -m playwright install chromium
 python docs/make_preview.py --root .         # regenerate the two images above
 ```
 
 **최근 커밋** (the header button) lists what HEAD changed against its first parent: each changed, added, removed or renamed function with `file:line`. Picking one selects its node, spotlights it, and lists its callers and related tests above the focus pack; a second press returns to the map. It only reads git and the index (no fetch, no re-index). Which lines changed comes from git; callers and tests are name-based guesses, and an empty list does not mean nothing is affected. A symbol is left unlinked, with the reason shown, when the file differs from HEAD or from the index, the language is not supported, or the symbol was removed or renamed. With a `github.com` origin that already holds the commit, locations link to that fixed SHA. It is served by the existing routes (`/api/pack?...&view=changes`, `/api/graph?...&pin=<ids>`), so a front end that relays them needs no change.
 
-`docs/make_preview.py` draws the pictures from `ctxmap.ui.graph()` with the viewer's own force simulation, label and arrowhead rules, and palette, so they can be reproduced from the index without a browser.
+The preview script captures the local viewer with the map and selected symbol open. Check the displayed code and paths before sharing the images.
 
 ```
 ctxmap/
