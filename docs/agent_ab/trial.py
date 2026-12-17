@@ -1,43 +1,32 @@
 """Aggregate local main-thread turns by start time, without exporting transcripts."""
 import argparse
 import json
-import re
 from collections import Counter
 from pathlib import Path
 from statistics import median
 
 if __package__:
     from .observe import instant
+    from .trial_commands import commands
+    from .trial_targets import events as parse_events, followups
 else:
     from observe import instant
+    from trial_commands import commands
+    from trial_targets import events as parse_events, followups
 
 TOOLS = ('focus', 'read', 'inspect')
-COMMAND = re.compile(r'(?:^|[;&|\n(])\s*(?:ctxmap\s+(focus|read|inspect)|(rg|grep|cat|sed|head|tail))\b')
-WRAPPED = re.compile(r"""tools\.mcp__ctxmap__ctxmap_(focus|read|inspect)\s*\(|"""
-                     r"""tools\.exec_command\s*\(\s*\{\s*["']?cmd["']?\s*:\s*([`'"])(.*?)\2""", re.S)
 
 
 def calls(name, args):
-    suffix = name.split('__')[-1]
-    if suffix in ('ctxmap_focus', 'ctxmap_read', 'ctxmap_inspect'):
-        yield suffix[7:]
-    elif name in ('Read', 'Grep', 'Glob'):
-        yield 'raw_read' if name == 'Read' else 'search'
-    elif name in ('Bash', 'exec_command') and isinstance(args, dict):
-        for tool, raw in COMMAND.findall(args.get('cmd') or args.get('command') or ''):
-            yield tool or ('search' if raw in ('rg', 'grep') else 'raw_read')
-    elif name == 'exec' and isinstance(args, str):
-        for tool, _, command in WRAPPED.findall(args):
-            if tool:
-                yield tool
-            else:
-                yield from calls('exec_command', {'cmd': command})
+    return (kind for kind, _ in commands(name, args) if kind not in ('cd', 'cwd'))
 
 
 def turns(rows, since, until):
     start = end = None
+    stored = {}
     cumulative = 0
-    for row in rows:
+    cwd = session_dir = ""
+    for batch, row in enumerate(rows):
         if row.get('isSidechain'):
             continue
         kind = row.get('type')
@@ -45,8 +34,13 @@ def turns(rows, since, until):
         if not isinstance(data, dict):
             continue
         tag = data.get('type')
-        if kind == 'session_meta' and data.get('parent_thread_id'):
-            return
+        if kind == 'session_meta':
+            source = data.get('source')
+            if data.get('parent_thread_id') or (isinstance(source, dict) and 'subagent' in source):
+                return
+            cwd = session_dir = data.get('cwd') or ''
+        elif kind == 'turn_context':
+            cwd = data.get('cwd') or session_dir
         if kind == 'event_msg' and tag == 'token_count' and data.get('info'):
             cumulative = data['info']['total_token_usage']['total_tokens']
             if start and 'turn' not in usage:
@@ -70,6 +64,10 @@ def turns(rows, since, until):
             events, usage, seen = [], {}, set()
             turn_id = data.get('turn_id')
             continue
+        if not start and kind == 'response_item' and data.get('name') == 'exec':
+            # A session may store a command before the observation window.
+            if 'store' in (data.get('input') or ''):
+                list(commands('exec', data['input'], stored))
         if not start or (turn_id and data.get('turn_id', turn_id) != turn_id):
             continue
         if kind == 'assistant':
@@ -79,17 +77,18 @@ def turns(rows, since, until):
             for part in data.get('content', []):
                 if part['type'] == 'tool_use' and part['id'] not in seen:
                     seen.add(part['id'])
-                    events.extend(calls(part['name'], part['input']))
+                    events.extend(parse_events(commands(part['name'], part['input']),
+                                               row.get('cwd') or cwd, part['id']))
             end = instant(row['timestamp']) if data.get('stop_reason') == 'end_turn' else None
         elif kind == 'response_item' and tag in ('function_call', 'custom_tool_call'):
             name = data.get('name', '')
             args = data.get('input')
-            if name == 'exec_command':
+            if args is None and data.get('arguments'):
                 try:
                     args = json.loads(data['arguments'])
                 except (KeyError, ValueError, TypeError):
                     continue
-            events.extend(calls(name, args))
+            events.extend(parse_events(commands(name, args, stored), cwd, batch))
         elif kind == 'token_usage_record' and data.get('turn_token_usage'):
             usage = {'turn': data['turn_token_usage']['total_tokens']}
         elif kind == 'event_msg' and tag == 'task_complete':
@@ -113,12 +112,14 @@ def report(tasks):
     for engine, *task in tasks:
         groups[engine].append(task)
     for engine, group in groups.items():
+        original = group
+        group = [([e.kind for e in seq], n, t) for seq, n, t in original]
         stats = result[engine] = {'all': summary(group)}
         stats['without'] = summary([t for t in group if not set(TOOLS).intersection(t[0])])
         for tool in TOOLS:
             used = [t for t in group if tool in t[0]]
             after = [Counter(e[e.index(tool) + 1:]) for e, _, _ in used]
-            stats[tool] = dict(summary(used), calls=sum(e.count(tool) for e, _, _ in used),
+            stats[tool] = dict(summary(used), **followups(original, tool), calls=sum(e.count(tool) for e, _, _ in used),
                                searches=sum(c['search'] for c in after),
                                raw_reads=sum(c['raw_read'] for c in after),
                                fallback_proxy_turns=sum(bool(c['search'] or c['raw_read']) for c in after))

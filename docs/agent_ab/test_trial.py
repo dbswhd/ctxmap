@@ -46,3 +46,51 @@ class TrialTest(unittest.TestCase):
         self.assertEqual(list(calls('Bash', dict(command='ctxmap read a.py; ctxmap inspect -- rg a'))),
                          ['read', 'inspect'])
         self.assertEqual(list(calls('exec', 'tools.exec_command({cmd: variable})')), [])
+
+
+class TargetTest(unittest.TestCase):
+    def log(self, *inputs):
+        rows = [dict(type='session_meta', payload=dict(cwd='/repo')),
+                dict(type='event_msg', timestamp='2026-12-15', payload=dict(type='task_started'))]
+        rows.extend(dict(type='response_item', payload=dict(
+            type='custom_tool_call', name='exec', input=source)) for source in inputs)
+        rows.append(dict(type='event_msg', timestamp='2026-12-15', payload=dict(type='task_complete')))
+        return scan(rows)['codex']
+
+    def test_same_file_separate_batches(self):
+        result = self.log(
+            "eval(load('sh'))('cd src && ctxmap read x.py; cat x.py')",
+            "eval(load('sh'))('cat x.py; rg x other/x.py')",
+        )['read']
+        self.assertEqual(result['trackable_turns'], 1)
+        self.assertEqual(result['same_target_turns'], 0)
+        self.assertEqual(result['fallback_proxy_turns'], 1)
+
+    def test_replay_and_raw_read_overlap(self):
+        result = self.log(
+            "tools.exec_command({cmd:'ctxmap read --query x ./a.py',workdir:'/repo/src'})",
+            "eval(load('s'))(String.raw`ctxmap read src/a.py --lines 1:4`)",
+            "eval(load('s'))('sed -n 2p /repo/src/a.py; head -n 1 src/a.py')",
+        )['read']
+        self.assertEqual(result['calls'], 2)
+        for key in ('same_target_turns', 'same_read_turns', 'same_lines_turns', 'same_raw_read_turns'):
+            self.assertEqual(result[key], 1)
+
+    def test_symbol_boundaries(self):
+        first = "eval(load('s'))('ctxmap focus Alpha --relations')"
+        result = self.log(first, "eval(load('s'))('rg AlphaBeta src')")['focus']
+        self.assertEqual(result['same_target_turns'], 0)
+        result = self.log(first, "eval(load('s'))('rg Alpha src')")['focus']
+        self.assertEqual(result['same_search_turns'], 1)
+        self.assertEqual(result['relations_turns'], 1)
+
+    def test_stored_command_and_untraceable_inputs(self):
+        result = self.log(
+            "store('job', 'ctxmap inspect build.log > /tmp/out')",
+            "eval(load('sh'))(load('job')); eval(load('sh'))('git diff | ctxmap inspect')",
+            "eval(load('sh'))('ctxmap inspect $TMP; cat /tmp/out')",
+            "eval(load('sh'))('tail build.log')",
+        )['inspect']
+        self.assertEqual(result['calls'], 3)
+        self.assertEqual(result['trackable_calls'], 1)
+        self.assertEqual(result['same_raw_read_turns'], 1)

@@ -13,3 +13,12 @@ python3 docs/agent_ab/trial.py --since 2026-12-15T03:01:00+09:00 --until 2026-12
 - 엔진별 `all`과 세 도구가 관측되지 않은 `without`, 각 도구 사용 턴을 비교한다. 여러 도구를 쓴 턴은 각 도구에 중복 포함된다. `tokens`는 캐시 포함 입출력 합계다. Claude는 메시지 ID별 마지막 사용량, Codex는 마지막 턴 누계 또는 세션 누계 차이를 쓴다. `seconds`는 대기 포함 경과 시간이다. 각 지표의 유효 표본 수 `n`과 중앙값을 함께 본다.
 - `calls`는 도구 호출 수다. 같은 턴에서 해당 도구의 첫 호출 뒤 검색(rg, grep, Grep, Glob)은 `searches`, 읽기(Read, cat, sed, head, tail)는 `raw_reads`다. 둘 중 하나라도 있으면 `fallback_proxy_turns`에 한 번 더한다. 이를 해당 도구의 `turns`로 나눠 비율을 구한다.
 - 실행 래퍼는 직접 쓴 MCP 호출과 문자열 명령만 근사 인식한다. 동적 exec, 별칭, 중첩 인용은 놓치거나 코드 예시를 호출로 오인할 수 있다. 병렬 호출은 기록 순서다. 후속 탐색은 다른 대상일 수 있다. 실패·재수정과 조건 충족 여부는 이 로그만으로 판별하지 않는다. 작업 구성과 사용자의 도구 선택이 달라지므로 전후 차이를 인과 효과로 해석하지 않는다.
+
+## 같은 대상 재조회
+
+- `trackable_calls`와 `trackable_turns`는 대상 경로나 심볼을 추출한 호출 수와 그 호출이 있는 턴 수다. 도구별 재조회율은 `same_target_turns / trackable_turns`로 계산한다. 분모가 0이면 비율을 내지 않는다.
+- 같은 완료 턴에서 **뒤에 기록된 별도 도구 요청**만 비교한다. Codex의 한 exec에 묶인 명령은 제외한다. Claude는 tool_use ID가 다르면 별도 요청으로 센다. 병렬 요청은 실제 결과를 보고 실행했는지 알 수 없다.
+- 파일은 세션 작업 폴더, workdir, cd를 적용해 경로를 정규화한다. 같은 이름의 다른 파일이나 검색 디렉터리 아래 파일을 자동으로 연결하지 않는다. 변수와 와일드카드, 파일을 특정할 수 없는 파이프는 분모에서 빠질 수 있다. 심볼은 동일한 focus 대상 또는 검색식 안의 독립된 심볼 이름으로 매칭한다. 동명 심볼이나 복합 정규식은 오차가 생길 수 있다.
+- `same_raw_or_search_turns`는 같은 대상의 원문 조회와 검색 합집합이다. `same_raw_read_turns`, `same_search_turns`, `same_read_turns`, `same_inspect_turns`, `same_focus_turns`는 후속 도구별 턴 수이며 서로 겹친다. `same_lines_turns`는 read의 --lines 사용이다. 한 턴 안에서 같은 지표는 한 번만 센다.
+- `focus.relations_calls`와 `relations_turns`는 CLI에서 --relations를 명시한 경우만 센다. MCP를 포함한 전체 focus 수는 calls와 turns에 남는다.
+- exec_command, eval(load(...)), 저장한 문자열, 일부 셸 스크립트를 정적으로 읽는다. 기록된 코드를 실행하지 않는다. 도움말과 단순 예시는 제외한다. 루프는 명령 구문 한 번으로 세며 분기 실행 여부, 동적으로 만든 명령 및 파일 변경 전후는 확정할 수 없다. 재조회는 부분 원문 확인, 수정 후 검증도 포함하므로 실패나 낭비로 단정하지 않는다.
