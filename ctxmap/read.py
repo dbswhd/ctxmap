@@ -41,9 +41,25 @@ def _sections(lines: list[str], path: str) -> dict[int, tuple[int, str]]:
     return {i: (end, "") for i, end in zip(starts, starts[1:] + [len(lines)])}
 
 
-def ranked_lines(lines: list[str], path: str, query: str = "") -> list[int]:
+def focus_hint(sections: dict[int, tuple[int, str]], query: str) -> str:
+    """Suggest an indexed declaration only when the query identifies it."""
+    names = [name for _, name in sections.values() if name]
+    if not names:
+        return ""
+    needle = query.strip().casefold()
+    matches = [name for name in names if name.casefold() == needle]
+    if not matches:
+        matches = [name for name in names if name.rsplit(".", 1)[-1].casefold() == needle]
+    target = matches[0] if len(matches) == 1 else "SYMBOL"
+    if len(target) > 64 or not all(part.isidentifier() for part in target.split(".")):
+        target = "SYMBOL"
+    return f" · callers/tests: ctxmap focus {target} --relations"
+
+
+def ranked_lines(lines: list[str], path: str, query: str = "", *, sections=None) -> list[int]:
     """Return every zero-based row once, most informative first, stable on ties."""
-    sections = _sections(lines, path)
+    if sections is None:
+        sections = _sections(lines, path)
     needle = query.strip().casefold()
     scores = bytearray(len(lines))
     stack = []

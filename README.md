@@ -105,6 +105,7 @@ Each request checks Git membership and file metadata. `map` and the Python searc
 
 ```sh
 ctxmap read ctxmap/cli.py --query cmd_index --budget 1500
+ctxmap focus cmd_index --relations
 ctxmap read ctxmap/cli.py --lines 165:190
 git diff | ctxmap inspect
 ctxmap inspect build.log --budget 1200
@@ -113,6 +114,8 @@ ctxmap inspect build.log --budget 1200
 Both commands pass UTF-8 text through unchanged within the estimated token budget (default 2,000, minimum 128). Longer results show numbered excerpts and an omission count. No index or model call is required.
 
 - `read` prioritizes declarations and headings. `--query` boosts case-insensitive substring matches and enclosing scopes. `--lines START:END` returns the exact inclusive 1-based range without a budget.
+- When space permits, the first line of a code preview suggests a caller/test lookup for recognized declarations. An exact, unique declaration match for `--query` supplies the name. Otherwise replace `SYMBOL` with the declaration you want. Run from the repository root or pass `--root`.
+- Read `focus --relations` directly for locations. When saving plain text with `focus --relations > report.txt`, a one-line notice on a terminal or piped stderr shows the first visible caller and test. JSON, piped stdout and merged file output stay unchanged.
 - `inspect` groups repeated lines, prioritizes diagnostics, and shows per-file Git diff counts and hunk locations. It flags incomplete diagnostic groups. Long piped inputs remain in a private temporary file for retrieval. Remove it when finished or pass an existing file to avoid making a copy.
 - Use `set -o pipefail` when the upstream exit status matters. See the [offline replay](docs/agent_ab/preview-replay.md).
 

@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sqlite3
+import stat
 import sys
 import tempfile
 import time
@@ -125,6 +127,33 @@ def cmd_map(args) -> int:
     return 0
 
 
+def _saved_relations() -> bool:
+    """Only signal a saved report when stderr is a separate live channel."""
+    try:
+        return stat.S_ISREG(os.fstat(sys.stdout.fileno()).st_mode) and (
+            sys.stderr.isatty() or stat.S_ISFIFO(os.fstat(sys.stderr.fileno()).st_mode)
+        )
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
+def _relation_notice(result: dict) -> str:
+    """Keep one visible caller and test, respecting the rendered budget."""
+    if result["kind"] != "symbol":
+        return "focus: symbol unresolved, check saved report"
+    sites = {}
+    section = None
+    for line in result["text"].splitlines():
+        if line.startswith("## "):
+            section = line[3:].partition(" ")[0]
+        elif line.startswith("### ") and section in ("Callers", "Tests"):
+            sites.setdefault(section, line[4:][:120])
+    parts = [f"{key}: {value}" for key, value in sites.items()]
+    if result["trimmed"]:
+        parts.append("trimmed")
+    return "focus: " + (" · ".join(parts) or "no caller/test locations shown")
+
+
 def cmd_focus(args) -> int:
     budget = args.budget if args.budget is not None else (256 if args.relations else 1800)
     res = _focus_text(args.root, args.target, budget, args.max_callers, args.max_callees, args.full,
@@ -133,6 +162,8 @@ def cmd_focus(args) -> int:
         print(json.dumps(res, ensure_ascii=False, indent=2))
     else:
         print(res["text"])
+        if args.relations and _saved_relations():
+            print(_relation_notice(res), file=sys.stderr)
     return 0 if res.get("kind") != "missing" else 2
 
 

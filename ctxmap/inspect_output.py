@@ -66,9 +66,12 @@ def preview(text, *, mode, path, budget=2000, query=""):
     lines = text.split("\n")
     if text.endswith("\n"):
         lines.pop()
+    hint = ""
     if mode == "read":
-        from .read import ranked_lines
-        order, labels, diagnostics = ranked_lines(lines, path, query), {}, set()
+        from .read import _sections, focus_hint, ranked_lines
+        sections = _sections(lines, path)
+        order, labels, diagnostics = ranked_lines(lines, path, query, sections=sections), {}, set()
+        hint = focus_hint(sections, query)
     else:
         order, labels, diagnostics = inspect_lines(lines)
     if path.startswith("-"):
@@ -78,7 +81,9 @@ def preview(text, *, mode, path, budget=2000, query=""):
         raise ValueError("budget too small for source reference")
     rows = {}
     partial = set()
-    remaining = budget - count_tokens(header) - (26 if diagnostics else 15)
+    if hint and (budget < 256 or count_tokens(header + hint) > budget // 3):
+        hint = ""
+    remaining = budget - count_tokens(header + hint) - (26 if diagnostics else 15)
     for i in dict.fromkeys(order):
         if remaining < 6:
             break
@@ -113,7 +118,7 @@ def preview(text, *, mode, path, budget=2000, query=""):
     while True:
         missing = len(diagnostics - (rows.keys() - partial))
         warning = f" · {missing} diagnostic groups incomplete" if missing else ""
-        out = (f"{header} · {len(lines)-len(rows)} omitted{warning}\n"
+        out = (f"{header} · {len(lines)-len(rows)} omitted{warning}{hint}\n"
                + "".join(rows[i] for i in sorted(rows)))
         if count_tokens(out) <= budget:
             return out

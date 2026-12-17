@@ -69,3 +69,35 @@ def test_focus_shows_a_staged_config_before_the_first_commit(tmp_path):
     with store.connect(tmp_path) as conn:
         payload = query.focus_payload(tmp_path, conn, "service.yml", {})
     assert any("Git diff · Staged" in text and "+port: 9000" in text for _, text in payload["sections"])
+
+
+def test_relations_saved_to_file_retains_visible_locations(repo, tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    command = [sys.executable, "-m", "ctxmap", "focus", "parse", "--root", str(repo), "--relations"]
+    env = dict(os.environ, CTXMAP_NO_LOG="1", CTXMAP_TOKENIZER="chars")
+    direct = subprocess.run(command, env=env, capture_output=True, check=True)
+    assert not direct.stderr
+    dest = tmp_path / "report"
+    with dest.open("wb") as stream:
+        saved = subprocess.run(command, env=env, stdout=stream, stderr=subprocess.PIPE, check=True)
+    assert dest.read_bytes() == direct.stdout
+    assert b"Callers:" in saved.stderr and b"Tests: test_parse" in saved.stderr
+    assert len(saved.stderr.splitlines()) == 1
+    with dest.open("wb") as stream:
+        subprocess.run(command, env=env, stdout=stream, stderr=subprocess.STDOUT, check=True)
+    assert dest.read_bytes() == direct.stdout
+    with dest.open("wb") as stream:
+        result = subprocess.run(command + ["--json"], env=env, stdout=stream, stderr=subprocess.PIPE, check=True)
+    assert not result.stderr
+
+
+def test_redirect_notice_does_not_infer_missing_edges_from_trimmed_output():
+    from ctxmap.cli import _relation_notice
+
+    assert "trimmed" in _relation_notice(dict(kind="symbol", text="## ", trimmed=["tests"]))
+    assert "unresolved" in _relation_notice(dict(kind="missing"))
+    assert "no caller/test locations shown" in _relation_notice(
+        dict(kind="symbol", text="## Callees (1 by name)\nfoo", trimmed=[]))

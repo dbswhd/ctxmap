@@ -51,3 +51,24 @@ def test_large_input_skips_extraction(monkeypatch):
 def test_decorated_outline_prefers_definition_over_decorator():
     lines = ["@register(", "    'foo')", "async def work():", "    pass"]
     assert read.ranked_lines(lines, "demo.py")[0] == 2
+
+
+def test_read_suggests_unambiguous_qualified_focus_within_budget():
+    from ctxmap.inspect_output import preview
+    from ctxmap.render import count_tokens
+
+    source = "class C:\n    def run(self):\n        return 1\n" + "# padding\n" * 500
+    out = preview(source, mode="read", path="a.py", query="RUN", budget=320)
+    assert "ctxmap focus C.run --relations" in out.splitlines()[0]
+    assert "2:     def run" in out
+    assert count_tokens(out) <= 320
+    assert "ctxmap focus" not in preview(source, mode="read", path="a.py", query="run", budget=128)
+    assert "ctxmap focus" not in preview(source, mode="inspect", path="a.py", query="run")
+    assert "ctxmap focus" not in preview(source, mode="read", path="a.md", budget=320)
+
+
+def test_focus_hint_never_interpolates_arbitrary_queries_or_ambiguous_names():
+    sections = {0: (3, "A.run"), 3: (6, "B.run")}
+    for query in ("run", "run; echo bad", ""):
+        assert "focus SYMBOL --relations" in read.focus_hint(sections, query)
+    assert "focus B.run --relations" in read.focus_hint(sections, "b.run")
