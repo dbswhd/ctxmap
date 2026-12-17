@@ -117,6 +117,7 @@ Both commands pass UTF-8 text through unchanged within the estimated token budge
 - When space permits, the first line of a code preview suggests a caller/test lookup for recognized declarations. An exact, unique declaration match for `--query` supplies the name. Otherwise replace `SYMBOL` with the declaration you want. Run from the repository root or pass `--root`.
 - Read `focus --relations` directly for locations. When saving plain text with `focus --relations > report.txt`, a one-line notice on a terminal or piped stderr shows the first visible caller and test. JSON, piped stdout and merged file output stay unchanged.
 - `inspect` groups repeated lines, prioritizes diagnostics, and shows per-file Git diff counts and hunk locations. It flags incomplete diagnostic groups. Long piped inputs remain in a private temporary file for retrieval. Remove it when finished or pass an existing file to avoid making a copy.
+- The first line of a compressed `inspect` result summarizes Git diff file and line counts and distinct diagnostic candidates. The recovery command takes priority when space is tight. Keyword matches include code and test strings. Zero candidates do not prove success. Check the original when the header says `diagnostic groups incomplete`.
 - Use `set -o pipefail` when the upstream exit status matters. See the [offline replay](docs/agent_ab/preview-replay.md).
 
 ## Session handoff

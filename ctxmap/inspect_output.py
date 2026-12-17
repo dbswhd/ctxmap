@@ -29,6 +29,8 @@ def inspect_lines(lines):
         if key:
             groups.setdefault(key, i)
             counts[key] += 1
+        # Strip color, but retain the leading space on context lines.
+        line = _ANSI.sub("", line) if "\x1b" in line else line
         if line.startswith("diff --git "):
             current = i
             in_hunk = False
@@ -56,7 +58,13 @@ def inspect_lines(lines):
     priority.extend(groups.values())
     # Context windows and tail lines must not reintroduce grouped duplicates.
     representatives = set(groups.values())
-    return [i for i in priority if i in representatives or i in diff], labels, set(errors)
+    summary = ""
+    if diff:
+        added = sum(pair[0] for pair in diff.values())
+        removed = sum(pair[1] for pair in diff.values())
+        summary = f" · {len(diff)} file{'s' if len(diff) != 1 else ''} · +{added} -{removed}"
+    summary += f" · {len(errors)} diagnostic candidate{'s' if len(errors) != 1 else ''}"
+    return [i for i in priority if i in representatives or i in diff], labels, set(errors), summary
 
 
 def preview(text, *, mode, path, budget=2000, query=""):
@@ -66,17 +74,23 @@ def preview(text, *, mode, path, budget=2000, query=""):
     lines = text.split("\n")
     if text.endswith("\n"):
         lines.pop()
-    hint = ""
+    hint = summary = ""
     if mode == "read":
         from .read import _sections, focus_hint, ranked_lines
         sections = _sections(lines, path)
         order, labels, diagnostics = ranked_lines(lines, path, query, sections=sections), {}, set()
         hint = focus_hint(sections, query)
     else:
-        order, labels, diagnostics = inspect_lines(lines)
+        order, labels, diagnostics, summary = inspect_lines(lines)
     if path.startswith("-"):
         path = "./" + path
-    header = f"{mode} · {len(lines)} lines · full: ctxmap read {shlex.quote(path)} --lines 1:{len(lines)}"
+    title = f"{mode} · {len(lines)} lines"
+    recovery = f" · full: ctxmap read {shlex.quote(path)} --lines 1:{len(lines)}"
+    heading = title + summary
+    if summary and count_tokens(heading + recovery) + 32 > budget:
+        # Preserve recovery for long paths that fit before summary fields were added.
+        heading = title
+    header = heading + recovery
     if count_tokens(header) + 32 > budget:
         raise ValueError("budget too small for source reference")
     rows = {}
@@ -118,7 +132,7 @@ def preview(text, *, mode, path, budget=2000, query=""):
     while True:
         missing = len(diagnostics - (rows.keys() - partial))
         warning = f" · {missing} diagnostic groups incomplete" if missing else ""
-        out = (f"{header} · {len(lines)-len(rows)} omitted{warning}{hint}\n"
+        out = (f"{heading}{warning}{recovery} · {len(lines)-len(rows)} omitted{hint}\n"
                + "".join(rows[i] for i in sorted(rows)))
         if count_tokens(out) <= budget:
             return out

@@ -57,3 +57,28 @@ def test_budget_and_location(mode):
     out = preview(text, mode=mode, path="a b.py", budget=180, query="target")
     assert count_tokens(out) <= 180
     assert "501: def target()" in out and "'a b.py' --lines 1:502" in out
+
+
+def test_first_line_reports_diff_totals_and_grouped_candidates():
+    diff = ("\033[1mdiff --git a/a b/a\033[0m\n--- a/a\n+++ b/a\n@@ -1 +1,2 @@\n"
+            "-old\n\033[32m+new\033[0m\n+next\n@@ -10 +11 @@\n-before\n+after\n"
+            "diff --git a/b b/b\nBinary files a/b and b/b differ\n"
+            "diff --git a/c b/c\n@@ -1 +0,0 @@\n-deleted\n")
+    text = diff + "01:02:03 error: network\n" * 300 + "01:02:04 error: network\n"
+    out = preview(text, mode="inspect", path="change.diff", budget=256)
+    header = out.splitlines()[0]
+    assert "3 files · +3 -3 · 1 diagnostic candidate ·" in header
+    assert "full: ctxmap read change.diff" in header and "omitted" in header
+    assert count_tokens(out) <= 256
+
+
+def test_first_line_distinguishes_zero_candidates_and_incomplete_groups():
+    text = "progress\n" * 500
+    header = preview(text, mode="inspect", path="a", budget=128).splitlines()[0]
+    assert "0 diagnostic candidates" in header and " files" not in header
+    errors = "".join(f"error: {i}\n" for i in range(200))
+    out = preview(errors, mode="inspect", path="a", budget=128)
+    assert "200 diagnostic candidates" in out.splitlines()[0]
+    assert "diagnostic groups incomplete" in out.splitlines()[0]
+    assert out.index("diagnostic groups incomplete") < out.index("full: ")
+    assert count_tokens(out) <= 128
