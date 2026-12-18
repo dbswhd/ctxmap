@@ -14,6 +14,7 @@ class Event:
     pattern: str = ''
     exact_lines: bool = False
     relations: bool = False
+    span: int = 0  # lines a raw read asked for; 0 means the whole file or unknown
 
 
 def path_key(cwd, value):
@@ -44,7 +45,7 @@ def events(parsed, base, batch):
         if kind in ('cwd', 'cd'):
             cwd = path_key(base if kind == 'cwd' else cwd, argv[-1]) if len(argv) > 1 else None
             continue
-        files, symbol, pattern, exact = [], '', '', False
+        files, symbol, pattern, exact, span = [], '', '', False, 0
         if kind in ('focus', 'read', 'inspect'):
             args = argv[2:]
             exact = any(a == '--lines' or a.startswith('--lines=') for a in args)
@@ -64,12 +65,24 @@ def events(parsed, base, batch):
                 pattern, files = args[0], args[1:]
         elif kind == 'raw_read' and argv:
             files = positional(argv[1:], {'-n', '-c', '--lines', '--bytes'}
-                               if argv[0] in ('head', 'tail') else set())
+                               if argv[0] in ('head', 'tail', 'Read') else set())
             if argv[0] == 'sed':
                 files = files[1:]
+            span = _span(argv)
         keys = tuple(key for f in files if (key := path_key(cwd, f)))
         yield Event(kind, batch, keys, symbol, pattern, exact,
-                    kind == 'focus' and '--relations' in argv)
+                    kind == 'focus' and '--relations' in argv, span)
+
+
+def _span(argv):
+    for i, arg in enumerate(argv[1:], 1):
+        if argv[0] == 'sed' and (m := re.fullmatch(r"(\d+)(?:,(\d+))?p", arg)):
+            return int(m[2] or m[1]) - int(m[1]) + 1
+        if argv[0] != 'sed' and arg == '-n' and argv[i + 1:i + 2] and argv[i + 1].isdigit():
+            return int(argv[i + 1])
+        if argv[0] in ('head', 'tail') and re.fullmatch(r'-\d+', arg):
+            return int(arg[1:])
+    return 0
 
 
 def same_target(first, later):

@@ -75,3 +75,13 @@ bash $D/check`)
         """
         self.assertEqual([a[-1] for k, a in commands('exec', source) if k == 'inspect'],
                          ['test.log', 'check.log'])
+
+    def test_raw_read_span(self):
+        from docs.agent_ab.trial_targets import events
+        cases = [('Bash', dict(command="sed -n '880,1260p' a.py"), 381),
+                 ('Bash', dict(command='head -40 a.py'), 40), ('Bash', dict(command='tail -n 5 a.py'), 5),
+                 ('Bash', dict(command='cat a.py'), 0), ('Read', dict(file_path='/r/a.py', limit=60), 60),
+                 ('Read', dict(file_path='/r/a.py'), 0)]
+        for name, args, span in cases:
+            [event] = [e for e in events(commands(name, args), '/r', 0) if e.kind == 'raw_read']
+            self.assertEqual((event.files, event.span), (('/r/a.py',), span), args)

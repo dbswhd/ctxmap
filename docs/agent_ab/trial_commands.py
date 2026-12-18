@@ -156,7 +156,8 @@ def commands(name, args, stored=None):
         yield kind, ['ctxmap', kind] + ([value] if isinstance(value, str) else [])
     elif name in ('Read', 'Glob', 'Grep'):
         keys = ('file_path',) if name == 'Read' else ('pattern', 'path')
-        yield ('raw_read' if name == 'Read' else 'search'), [name] + [
+        limit = ['-n', str(args['limit'])] if name == 'Read' and isinstance(args.get('limit'), int) else []
+        yield ('raw_read' if name == 'Read' else 'search'), [name] + limit + [
             args[key] for key in keys if isinstance(args.get(key), str)]
     elif name in ('Bash', 'exec_command'):
         script = args.get('cmd') or args.get('command')
