@@ -102,7 +102,7 @@ def test_report_upstream_status_even_with_empty_output():
     assert b"exit 17" in failed.stdout and b"0 diagnostic candidates" in failed.stdout
     success = cli("inspect", "--exit-code", "0", data=b"error: simulated\n")
     assert success.returncode == 0
-    assert b"exit 0" in success.stdout and success.stdout.endswith(b"error: simulated\n")
+    assert "exit 0 · 1 line ·".encode() in success.stdout and success.stdout.endswith(b"error: simulated\n")
     assert cli("inspect", "--exit-code", "256").returncode == 2
     assert cli("inspect", "--exit-code", "17", data=b"\0").returncode == 17
 

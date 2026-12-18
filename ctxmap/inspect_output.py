@@ -96,7 +96,7 @@ def _complete(text, budget, exit_code):
     if not text or text.endswith("\n"):
         lines.pop()
     summary = inspect_lines(lines)[3] if lines else " · 0 diagnostic candidates"
-    report = f"inspect · exit {exit_code} · {len(lines)} lines{summary}\n{text}"
+    report = f"inspect · exit {exit_code} · {len(lines)} line{'' if len(lines) == 1 else 's'}{summary}\n{text}"
     return report if count_tokens(report) <= budget else None
 
 
