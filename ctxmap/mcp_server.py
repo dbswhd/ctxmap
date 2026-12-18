@@ -21,6 +21,7 @@ INSTRUCTIONS = (
     "Follow local policy. Known .py/.js/.ts/.tsx/.swift symbol: ctxmap_focus for callers, tests or impact. "
     "Pass repo root as `root`. CLI: ctxmap read for long source, ctxmap inspect for large logs or diffs. "
     "Use rg or Read for simple lookups or if unavailable or incomplete. "
+    "Inspect beyond the header for evidence. Pass the producer's status via --exit-code N. "
     "Optional: ctxmap_map for repo structure, ctxmap_find for search. No fixed sequence. "
     "find and symbol focus return locations; detail=true adds bodies. "
     "Never re-read a body ctxmap returned with Read, sed or grep. "

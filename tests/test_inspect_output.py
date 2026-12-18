@@ -82,3 +82,39 @@ def test_first_line_distinguishes_zero_candidates_and_incomplete_groups():
     assert "diagnostic groups incomplete" in out.splitlines()[0]
     assert out.index("diagnostic groups incomplete") < out.index("full: ")
     assert count_tokens(out) <= 128
+
+
+def test_diff_words_are_not_runtime_errors_and_following_logs_survive():
+    patch = ("diff --git a/error.py b/error.py\n--- a/error.py\n+++ b/error.py\n"
+             "@@ -1,2 +1,2 @@ def test_failure():\n"
+             " error: same text\n-raise ValueError()\n+raise RuntimeError()\n")
+    body = patch + "error: same text\n" + "progress\n"*200
+    out = preview(body, mode="inspect", path="check.log", budget=256)
+    assert "1 file · +1 -1 · 1 diagnostic candidate · first at line 8" in out.splitlines()[0]
+    assert "8: error: same text" in out
+    assert "0 diagnostic candidates" in preview(
+        patch + "progress\n"*200, mode="inspect", path="check.log", budget=256)
+
+
+def test_report_upstream_status_even_with_empty_output():
+    failed = cli("inspect", "--exit-code", "17")
+    assert failed.returncode == 17
+    assert b"exit 17" in failed.stdout and b"0 diagnostic candidates" in failed.stdout
+    success = cli("inspect", "--exit-code", "0", data=b"error: simulated\n")
+    assert success.returncode == 0
+    assert b"exit 0" in success.stdout and success.stdout.endswith(b"error: simulated\n")
+    assert cli("inspect", "--exit-code", "256").returncode == 2
+    assert cli("inspect", "--exit-code", "17", data=b"\0").returncode == 17
+
+
+def test_status_budget_overflow_has_recoverable_stdin():
+    data = b"item\n" * max(n for n in range(1, 129) if count_tokens("item\n" * n) <= 128)
+    assert count_tokens(data.decode()) <= 128
+    out = cli("inspect", "--budget", "128", "--exit-code", "7", data=data)
+    assert out.returncode == 7 and b"exit 7" in out.stdout
+    assert count_tokens(out.stdout.decode()) <= 128
+    cmd = shlex.split(out.stdout.decode().split("full: ")[1].split(" · ")[0])
+    try:
+        assert cli(*cmd[1:]).stdout == data
+    finally:
+        Path(cmd[2]).unlink()

@@ -50,7 +50,7 @@ def events(parsed, base, batch):
             args = argv[2:]
             exact = any(a == '--lines' or a.startswith('--lines=') for a in args)
             files = positional(args, {'--budget', '--query', '--lines', '--root',
-                                      '--max-callers', '--max-callees'})
+                                      '--max-callers', '--max-callees', '--exit-code'})
             if kind == 'focus' and files:
                 target = files[0]
                 if re.fullmatch(r'[\w.]+', target) and not target.endswith(

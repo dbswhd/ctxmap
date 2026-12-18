@@ -94,3 +94,20 @@ class TargetTest(unittest.TestCase):
         self.assertEqual(result['calls'], 3)
         self.assertEqual(result['trackable_calls'], 1)
         self.assertEqual(result['same_raw_read_turns'], 1)
+
+    def test_loop_in_relocated_wrapper(self):
+        result = self.log(
+            """store("sh", `async(cmd)=>tools.exec_command({cmd:"cd /original; "+cmd})`)""",
+            """store('sh',load('sh').replace('/original','/work'))""",
+            """eval(load('sh'))('for f in a b; do ctxmap read src/$f.py; done')""",
+            """tools.exec_command({cmd:'cat /original/src/a.py'})""",
+            """tools.exec_command({cmd:'cat /work/src/b.py'})""",
+        )['read']
+        self.assertEqual(result['calls'], 1)
+        self.assertEqual(result['same_raw_read_turns'], 1)
+        other = self.log(
+            """store("sh", `async(cmd)=>tools.exec_command({cmd,workdir:'/other'})`)""",
+            """eval(load('sh'))('for f in a b; do ctxmap read src/$f.py; done')""",
+            """tools.exec_command({cmd:'cat /repo/src/a.py'})""",
+        )['read']
+        self.assertEqual(other['same_raw_read_turns'], 0)

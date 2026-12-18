@@ -21,25 +21,40 @@ SHORT = 80  # a ranged read at or below this many lines counts as the rule's sho
 # Code-shaped names only: camelCase, PascalCase or snake_case. Plain words like `error` are log greps.
 SYMBOL = re.compile(r'(?=\w*(?:[a-z][A-Z]|[A-Za-z]_[A-Za-z]))[A-Za-z_]\w{3,}|[A-Z][a-z]+[A-Z]\w*')
 FALLBACK = True
+WORKTREE_MAP = {}
 _lines = {}
 
 
+def _candidates(path):
+    yield path, 'direct'
+    if not FALLBACK:
+        return
+    # Explicit roots take precedence over the Orca naming convention.
+    for root in Path(path).parents:
+        if root in WORKTREE_MAP:
+            yield WORKTREE_MAP[root] / Path(path).relative_to(root), 'mapped'
+            return
+    m = re.match(r'(.*)/orca/workspaces/([^/]+)/[^/]+/(.+)', path)
+    if m:
+        yield f'{m[1]}/Projects/{m[2]}/{m[3]}', 'fallback'
+
+
 def line_count(path):
-    """(lines, 'direct' | 'fallback') or (None, None)."""
+    """(lines, 'direct' | 'fallback' | 'mapped') or (None, None)."""
     # shortcut: today's file length, not the length when the turn ran; files edited since then drift.
     if path not in _lines:
         _lines[path] = (None, None)
-        # Orca worktrees are deleted after merge; the same path in the main checkout stands in.
-        m = re.match(r'(.*)/orca/workspaces/([^/]+)/[^/]+/(.+)', path)
-        for candidate, source in [(path, 'direct')] + ([(f'{m[1]}/Projects/{m[2]}/{m[3]}', 'fallback')] if m else []):
+        for candidate, source in _candidates(path):
             try:
+                if not os.path.isfile(candidate):
+                    continue
                 with open(candidate, 'rb') as f:
                     _lines[path] = (sum(1 for _ in f), source)
                 break
             except OSError:
                 pass
     n, source = _lines[path]
-    return (None, None) if source == 'fallback' and not FALLBACK else (n, source)
+    return (None, None) if source != 'direct' and not FALLBACK else (n, source)
 
 
 def long_reads(seq, threshold):
@@ -82,6 +97,12 @@ def classify(seq, threshold, short=SHORT):
     if has_read and not reads:
         # Turns ctxmap read may have settled on its own; the opportunity denominator cannot see them.
         out['read_without_long_raw_turns'] += 1
+        if unknown:
+            out['read_without_long_unknown_length_turns'] += 1
+        elif any(e.kind == 'raw_read' and e.span != -1 for e in seq):
+            out['read_without_long_other_raw_turns'] += 1
+        else:
+            out['read_without_any_raw_turns'] += 1
     if reads:
         out['long_read_turns'] += 1
         out['long_read_with_any_read'] += has_read
@@ -93,7 +114,8 @@ def classify(seq, threshold, short=SHORT):
             return out | _ids(seq)
         i, f, src = wide[0]
         out['wide_read_turns'] += 1
-        out['wide_fallback_turns'] += src == 'fallback'
+        out['wide_fallback_turns'] += src != 'direct'
+        out['wide_mapped_turns'] += src == 'mapped'
         before = [e for e in seq[:i] if e.kind == 'read']
         if before:
             out['wide_any_read_before'] += 1
@@ -169,7 +191,10 @@ if __name__ == '__main__':
     parser.add_argument('--until', type=instant)
     parser.add_argument('--threshold', type=int, action='append')
     parser.add_argument('--short', type=int, default=SHORT)
-    parser.add_argument('--no-fallback', action='store_true', help='skip main-checkout stand-ins for deleted worktrees')
+    fallback = parser.add_mutually_exclusive_group()
+    fallback.add_argument('--no-fallback', action='store_true', help='skip main-checkout stand-ins for deleted worktrees')
+    fallback.add_argument('--worktree-map', action='append', nargs=2, metavar=('OLD', 'CHECKOUT'),
+                          help='use a verified checkout for missing files below OLD (repeatable)')
     parser.add_argument('--selftest', action='store_true')
     parser.add_argument('files', nargs='*', type=Path)
     args = parser.parse_args()
@@ -180,6 +205,11 @@ if __name__ == '__main__':
     if not (args.since and args.until) or args.since >= args.until:
         parser.error('--since must precede --until')
     FALLBACK = not args.no_fallback
+    for old, checkout in args.worktree_map or []:
+        old, checkout = Path(old).absolute(), Path(checkout).absolute()
+        if not checkout.is_dir() or old in WORKTREE_MAP:
+            parser.error('each OLD must be unique and CHECKOUT must be an existing directory')
+        WORKTREE_MAP[old] = checkout
     paths = args.files or [p for pattern in ('.claude/projects/*/*.jsonl', '.codex/sessions/**/*.jsonl')
                            for p in Path.home().glob(pattern)]
     print(json.dumps(report(read(paths, args.since, args.until, Counter()),

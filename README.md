@@ -114,10 +114,11 @@ ctxmap inspect build.log --budget 1200
 Both commands pass UTF-8 text through unchanged within the estimated token budget (default 2,000, minimum 128). Longer results show numbered excerpts and an omission count. No index or model call is required.
 
 - `read` prioritizes declarations and headings. `--query` boosts case-insensitive substring matches and enclosing scopes. `--lines START:END` returns the exact inclusive 1-based range without a budget.
-- When space permits, the first line of a code preview suggests a caller/test lookup for recognized declarations. An exact, unique declaration match for `--query` supplies the name. Otherwise replace `SYMBOL` with the declaration you want. Run from the repository root or pass `--root`.
+- A long code preview suggests a runnable caller/test lookup when it can identify a single declaration in the file. It tries an exact name, a partial name, then the declaration enclosing the text match. Without a query it suggests a sole top-level declaration. Run from the repository root or pass `--root`.
 - Read `focus --relations` directly for locations. When saving plain text with `focus --relations > report.txt`, a one-line notice on a terminal or piped stderr shows the first visible caller and test. JSON, piped stdout and merged file output stay unchanged.
 - `inspect` groups repeated lines, prioritizes diagnostics, and shows per-file Git diff counts and hunk locations. It flags incomplete diagnostic groups. Long piped inputs remain in a private temporary file for retrieval. Remove it when finished or pass an existing file to avoid making a copy.
-- The first line of a compressed `inspect` result summarizes Git diff file and line counts and distinct diagnostic candidates. The recovery command takes priority when space is tight. Keyword matches include code and test strings. Zero candidates do not prove success. Check the original when the header says `diagnostic groups incomplete`.
+- A compressed `inspect` header shows Git diff counts, distinct diagnostic candidates and the first candidate line. Standard Git patch hunks are excluded from runtime diagnostics. The recovery command takes priority when space is tight. Zero candidates do not prove success. Check the original when the header says `diagnostic groups incomplete`.
+- Pass the actual exit status (0–255) with `--exit-code N` to print it even for short or empty output and return that status. For example, use `rc=0; make test >build.log 2>&1 || rc=$?; ctxmap inspect build.log --exit-code "$rc"`.
 - Use `set -o pipefail` when the upstream exit status matters. See the [offline replay](docs/agent_ab/preview-replay.md).
 
 ## Session handoff

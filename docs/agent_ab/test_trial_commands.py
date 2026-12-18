@@ -4,6 +4,43 @@ from docs.agent_ab.trial_commands import commands
 
 
 class CommandsTest(unittest.TestCase):
+    def test_literal_loop_targets_without_inflating_calls(self):
+        script = """
+            for f in a b; do ctxmap read src/$f.py --query key >tmp/$f; done
+            for file in a.py src/{b,c}.py; do ctxmap read "$file" >tmp/$(basename "$file"); done
+            for x in x y; do ctxmap read "${x}_test.py"; done
+            for f in src/{a/{b,c}.py,d.ts}; do ctxmap read "$f"; done
+        """
+        self.assertEqual([a[2:] for k, a in commands('Bash', dict(command=script)) if k == 'read'],
+                         [['src/a.py', 'src/b.py', '--query', 'key'],
+                          ['a.py', 'src/b.py', 'src/c.py'], ['x_test.py', 'y_test.py'],
+                          ['src/a/b.py', 'src/a/c.py', 'src/d.ts']])
+
+    def test_no_loop_guessing(self):
+        from docs.agent_ab.trial_targets import events
+        for items, target in [('a.py *.py', '$f'), ('$paths', '$f'), ('a.py', "'$f'"),
+                              ('a.py', '$file'), ('a.py', '$f_test.py'), ("'{a,b}.py'", '$f'),
+                              ('{a,b}' * 12 + '.py', '$f'), ('{x,y.py', '$f')]:
+            script = f'for f in {items}; do ctxmap read {target}; done; ctxmap read $f'
+            result = list(events(commands('Bash', dict(command=script)), '/repo', 0))
+            self.assertEqual([e.files for e in result], [(), ()], script)
+
+    def test_wrapper_workdir_and_shell_prefix(self):
+        import os
+        from docs.agent_ab.trial_targets import events
+        source = """
+            store('dir', '/tmp/work')
+            store('r', `async(cmd,n=123)=>tools.exec_command({cmd:'cd ~/repo || exit; '+cmd,n})`)
+            eval(load('r'))('ctxmap read a.py')
+            tools.exec_command({workdir:load('dir'),cmd:'cat a.py'})
+            tools.exec_command({workdir:variable,cmd:'cat a.py'})
+            tools.exec_command({cmd:"cd '~/repo'; cat a.py"})
+            tools.exec_command({cmd:'cat a.py'})
+        """
+        self.assertEqual([e.files for e in events(commands('exec', source), '/base', 0)],
+                         [(os.path.expanduser('~/repo/a.py'),), ('/tmp/work/a.py',), (),
+                          ('/base/~/repo/a.py',), ('/base/a.py',)])
+
     def test_order_and_shell_boundaries(self):
         source = r"""
             await tools.exec_command({workdir:'/repo',cmd:"cd src && ctxmap read 'a b.py'\nsed -n '1,3p' 'a b.py'"})
@@ -55,6 +92,12 @@ PY
         self.assertEqual([a for k, a in commands('Bash', dict(command=script)) if k == 'inspect'],
                          [['ctxmap', 'inspect', 'a.py'], ['ctxmap', 'inspect', 'build.log'],
                           ['ctxmap', 'inspect']])
+
+    def test_inspect_exit_code_is_not_a_file(self):
+        from docs.agent_ab.trial_targets import events
+        script = 'ctxmap inspect --exit-code 1 build.log; ctxmap inspect --exit-code=2; ctxmap inspect --exit-code 7'
+        result = list(events(commands('Bash', dict(command=script)), '/repo', 0))
+        self.assertEqual([e.files for e in result], [('/repo/build.log',), (), ()])
 
     def test_direct(self):
         self.assertEqual(list(commands('Read', dict(file_path='a.py'))), [('raw_read', ['Read', 'a.py'])])

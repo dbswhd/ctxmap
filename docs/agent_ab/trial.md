@@ -22,3 +22,11 @@ python3 docs/agent_ab/trial.py --since 2026-12-15T03:01:00+09:00 --until 2026-12
 - `same_raw_or_search_turns`는 같은 대상의 원문 조회와 검색 합집합이다. `same_raw_read_turns`, `same_search_turns`, `same_read_turns`, `same_inspect_turns`, `same_focus_turns`는 후속 도구별 턴 수이며 서로 겹친다. `same_lines_turns`는 read의 --lines 사용이다. 한 턴 안에서 같은 지표는 한 번만 센다.
 - `focus.relations_calls`와 `relations_turns`는 CLI에서 --relations를 명시한 경우만 센다. MCP를 포함한 전체 focus 수는 calls와 turns에 남는다.
 - exec_command, eval(load(...)), 저장한 문자열, 일부 셸 스크립트를 정적으로 읽는다. 기록된 코드를 실행하지 않는다. 도움말과 단순 예시는 제외한다. 루프는 명령 구문 한 번으로 세며 분기 실행 여부, 동적으로 만든 명령 및 파일 변경 전후는 확정할 수 없다. 재조회는 부분 원문 확인, 수정 후 검증도 포함하므로 실패나 낭비로 단정하지 않는다.
+
+## 12월 19일 경로 추적 보완
+
+Codex 실행 래퍼에서 단일 실행의 고정 workdir, 명령 앞의 고정 cd와 저장한 문자열 치환을 추적한다. 인용되지 않은 `cd ~/`는 이 컴퓨터의 홈에서 시작한다. 단순한 `for f in ...; do ctxmap read "$f"; done`은 명령 하나로 세되 리터럴 목록과 제한된 중괄호 확장의 모든 대상을 연결한다. 실제 실행 여부나 순서는 보장하지 않는다. 와일드카드와 변수 목록을 현재 파일 목록으로 추측하지 않는다.
+
+`opportunity.py --worktree-map OLD CHECKOUT`은 원본 파일이 없을 때만 명시적으로 확인한 이전 작업 폴더와 현재 저장소 경로를 연결해 **길이**를 측정한다. 명시 경로가 기본 Orca 대체 규칙에 우선하며 반복 지정할 수 있다. `--no-fallback`과 함께 쓰지 않는다. 다른 시점의 길이를 사용하므로 기본 결과와 따로 보고한다. 첫 넓은 읽기에서 사용한 명시적 대체는 `wide_mapped_turns`에, 이를 포함한 전체 대체는 `wide_fallback_turns`에 집계한다. 같은 파일 선행 판정은 원래 기록된 경로를 유지한다.
+
+`read_without_long_raw_turns`는 긴 직접 읽기가 확인되지 않은 read 사용 턴이다. 길이 미상이 있는 경우 `read_without_long_unknown_length_turns`, 그 외 직접 읽기가 있는 경우 `read_without_long_other_raw_turns`, 직접 읽기가 감지되지 않은 경우 `read_without_any_raw_turns`로 나눈다. 마지막 항목에도 검색과 미인식 명령이 포함될 수 있다.

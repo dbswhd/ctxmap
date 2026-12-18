@@ -31,6 +31,7 @@ def test_mcp_initialize_carries_instructions():
         assert tool in text
     assert "grep" in text and "sed" in text  # says what to reach for instead
     assert "rg" in text and "re-read" in text  # and where ctxmap itself stays out of the way
+    assert "beyond the header" in text and "--exit-code" in text
     assert len(text) <= 820, "it ships on every initialize - keep it to a few sentences"
 
 

@@ -404,6 +404,8 @@ def build_parser() -> argparse.ArgumentParser:
             selector.add_argument("--lines", help="exact 1-based START:END, bypasses budget")
         else:
             view.add_argument("path", nargs="?", default="-", help="file or - for stdin")
+            view.add_argument("--exit-code", type=int, metavar="N",
+                              help="show and return the producing command's exit status (0–255)")
         view.add_argument("--budget", type=int, default=2000, help="estimated tokens (min 128)")
         view.set_defaults(func=run)
 

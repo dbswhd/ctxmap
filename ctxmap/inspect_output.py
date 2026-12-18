@@ -12,6 +12,7 @@ from .render import count_tokens
 
 ERROR = re.compile(r"\b(?:error|failed|failure|fatal|panic|exception|traceback|\w+(?:Error|Exception))\b", re.I)
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
+_HUNK = re.compile(r"^@@ -\d+(?:,(\d{1,12}))? \+\d+(?:,(\d{1,12}))? @@")
 _VOLATILE = re.compile(r"^\s*(?:\[?\d{2}:\d{2}:\d{2}(?:[.,]\d+)?\]?\s+)?|(?<!\w)0x[\da-fA-F]+\b")
 
 
@@ -23,34 +24,50 @@ def template(line):
 def inspect_lines(lines):
     groups, counts, diff, hunks = {}, Counter(), {}, []
     current = None
-    in_hunk = False
+    old = new = 0
     for i, line in enumerate(lines):
-        key = template(line)
-        if key:
-            groups.setdefault(key, i)
-            counts[key] += 1
         # Strip color, but retain the leading space on context lines.
         line = _ANSI.sub("", line) if "\x1b" in line else line
+        patch = False
         if line.startswith("diff --git "):
             current = i
-            in_hunk = False
+            old = new = 0
             diff[i] = [0, 0]
-        elif line.startswith("@@ "):
+            patch = True
+        elif current is not None and (hunk := _HUNK.match(line)):
             hunks.append(i)
-            in_hunk = True
-        elif current is not None and in_hunk:
-            if line.startswith("+"):
+            old, new = (int(n or 1) for n in hunk.groups())
+            patch = True
+        elif current is not None and (old or new):
+            if line.startswith("+") and new:
                 diff[current][0] += 1
-            if line.startswith("-"):
+                new -= 1
+            elif line.startswith("-") and old:
                 diff[current][1] += 1
+                old -= 1
+            elif line.startswith(" ") and old and new:
+                old -= 1
+                new -= 1
+            elif not line.startswith("\\ No newline"):
+                current = None
+                old = new = 0
+            patch = current is not None
+        elif current is not None and line.startswith(("--- ", "+++ ", "rename from ", "rename to ",
+                                                       "copy from ", "copy to ", "Binary files ")):
+            patch = True
+        # A runtime error following a patch must not merge with identical source text.
+        key = template(line)
+        if key:
+            groups.setdefault((patch, key), i)
+            counts[patch, key] += 1
     labels = {i: f"+{plus} -{minus}" for i, (plus, minus) in diff.items()}
     errors, repeats = [], []
-    for key, i in groups.items():
-        if ERROR.search(key):
+    for (patch, key), i in groups.items():
+        if not patch and ERROR.search(key):
             errors.append(i)
-        if counts[key] > 1:
+        if counts[patch, key] > 1:
             repeats.append(i)
-            labels.setdefault(i, f"x{counts[key]}")
+            labels.setdefault(i, f"x{counts[patch, key]}")
     priority = errors + list(diff) + [0, len(lines)-1] + repeats + hunks
     for i in errors + hunks:
         priority.extend([i-1, i+1, i+2])
@@ -64,27 +81,49 @@ def inspect_lines(lines):
         removed = sum(pair[1] for pair in diff.values())
         summary = f" · {len(diff)} file{'s' if len(diff) != 1 else ''} · +{added} -{removed}"
     summary += f" · {len(errors)} diagnostic candidate{'s' if len(errors) != 1 else ''}"
+    if errors:
+        summary += f" · first at line {errors[0]+1}"
     return [i for i in priority if i in representatives or i in diff], labels, set(errors), summary
 
 
-def preview(text, *, mode, path, budget=2000, query=""):
-    """Return original text or a bounded preview. No disk access to the source."""
-    if count_tokens(text) <= budget:
+def _complete(text, budget, exit_code):
+    """Return None when the report needs a recoverable excerpt."""
+    if count_tokens(text) > budget:
+        return None
+    if exit_code is None:
         return text
     lines = text.split("\n")
-    if text.endswith("\n"):
+    if not text or text.endswith("\n"):
+        lines.pop()
+    summary = inspect_lines(lines)[3] if lines else " · 0 diagnostic candidates"
+    report = f"inspect · exit {exit_code} · {len(lines)} lines{summary}\n{text}"
+    return report if count_tokens(report) <= budget else None
+
+
+def preview(text, *, mode, path, budget=2000, query="", exit_code=None):
+    """Return original text or a bounded preview. No disk access to the source."""
+    complete = _complete(text, budget, exit_code)
+    if complete is not None:
+        return complete
+    return _excerpt(text, mode, path, budget, query, exit_code)
+
+
+def _excerpt(text, mode, path, budget, query, exit_code):
+    status = "" if exit_code is None else f" · exit {exit_code}"
+    lines = text.split("\n")
+    if not text or text.endswith("\n"):
         lines.pop()
     hint = summary = ""
     if mode == "read":
         from .read import _sections, focus_hint, ranked_lines
         sections = _sections(lines, path)
         order, labels, diagnostics = ranked_lines(lines, path, query, sections=sections), {}, set()
-        hint = focus_hint(sections, query)
+        hint = focus_hint(sections, query, lines=lines)
     else:
         order, labels, diagnostics, summary = inspect_lines(lines)
     if path.startswith("-"):
         path = "./" + path
-    title = f"{mode} · {len(lines)} lines"
+    title = f"{mode}{status} · {len(lines)} lines"
     recovery = f" · full: ctxmap read {shlex.quote(path)} --lines 1:{len(lines)}"
     heading = title + summary
     if summary and count_tokens(heading + recovery) + 32 > budget:
@@ -142,7 +181,10 @@ def preview(text, *, mode, path, budget=2000, query=""):
 
 
 def run(args):
+    status = getattr(args, "exit_code", None)
     try:
+        if status is not None and not 0 <= status <= 255:
+            raise ValueError("--exit-code must be between 0 and 255")
         if args.budget < 128:
             raise ValueError("--budget must be at least 128")
         piped = args.path == "-"
@@ -162,14 +204,15 @@ def run(args):
             sys.stdout.buffer.write(b"\n".join(rows[start-1:end]) + (b"\n" if end < len(rows) else b""))
             return 0
         path = args.path
-        if (piped or not source.is_file()) and count_tokens(text) > args.budget:
-            with tempfile.NamedTemporaryFile(prefix="ctxmap-", suffix=".txt", delete=False) as tmp:
-                tmp.write(data)
-                path = tmp.name
-        result = preview(text, mode=args.cmd, path=path, budget=args.budget,
-                         query=getattr(args, "query", "") or "")
+        result = _complete(text, args.budget, status)
+        if result is None:
+            if piped or not source.is_file():
+                with tempfile.NamedTemporaryFile(prefix="ctxmap-", suffix=".txt", delete=False) as tmp:
+                    tmp.write(data)
+                    path = tmp.name
+            result = _excerpt(text, args.cmd, path, args.budget, getattr(args, "query", None) or "", status)
         sys.stdout.buffer.write(result.encode("utf-8"))
-        return 0
+        return status or 0
     except (OSError, ValueError) as exc:
         print(f"ctxmap {args.cmd}: {exc}", file=sys.stderr)
-        return 2
+        return status if status and 0 < status <= 255 else 2

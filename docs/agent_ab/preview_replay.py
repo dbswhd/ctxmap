@@ -3,7 +3,7 @@ import json
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from ctxmap.inspect_output import ERROR, preview, template
+from ctxmap.inspect_output import inspect_lines, preview, template
 from ctxmap.render import tokenizer_name
 from . import claude_cost, codex_cost
 
@@ -32,7 +32,8 @@ def replay():
             before, after = (size(json.dumps(t, ensure_ascii=False)) for t in (body, out))
         stats.update(changed=1, before=before, after=after, saved=before-after)
         if mode == "inspect":
-            keys = {template(line) for line in body.split("\n") if ERROR.search(template(line))}
+            lines = body.split("\n")
+            keys = {template(lines[i]) for i in inspect_lines(lines)[2]}
             shown = {template(row.split(": ", 1)[1]) for row in out.split("\n")[1:] if ": " in row}
             if keys - shown:
                 assert "diagnostic groups incomplete" in out.split("\n", 1)[0]

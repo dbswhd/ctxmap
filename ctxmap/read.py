@@ -41,18 +41,45 @@ def _sections(lines: list[str], path: str) -> dict[int, tuple[int, str]]:
     return {i: (end, "") for i, end in zip(starts, starts[1:] + [len(lines)])}
 
 
-def focus_hint(sections: dict[int, tuple[int, str]], query: str) -> str:
-    """Suggest an indexed declaration only when the query identifies it."""
+def _scoped_rows(lines, sections):
+    """Yield each line with its innermost enclosing declaration, if any."""
+    stack = []
+    for i, line in enumerate(lines):
+        while stack and sections[stack[-1]][0] <= i:
+            stack.pop()
+        if i in sections:
+            stack.append(i)
+        yield i, line, stack[-1] if stack else None
+
+
+def focus_hint(sections: dict[int, tuple[int, str]], query: str, *, lines=None) -> str:
+    """Offer one concrete local declaration, never a query or placeholder."""
     names = [name for _, name in sections.values() if name]
     if not names:
         return ""
     needle = query.strip().casefold()
-    matches = [name for name in names if name.casefold() == needle]
-    if not matches:
-        matches = [name for name in names if name.rsplit(".", 1)[-1].casefold() == needle]
-    target = matches[0] if len(matches) == 1 else "SYMBOL"
+    if not needle:
+        matches = [name for name in names if "." not in name]
+    else:
+        # A bare name also matches methods, just as focus resolves simple names.
+        candidates = [(name, (name if "." in needle else name.rsplit(".", 1)[-1]).casefold())
+                      for name in names]
+        matches = [name for name, key in candidates if key == needle]
+        if not matches and not any(char.isalnum() for char in needle):
+            return ""
+        if not matches:
+            matches = [name for name, key in candidates if needle in key]
+        if not matches and lines is not None:
+            owners = {scope for _, line, scope in _scoped_rows(lines, sections)
+                      if needle in line.casefold()}
+            if len(owners) == 1 and None not in owners:
+                owner = sections[owners.pop()][1]
+                matches = [name for name in names if name == owner]
+    if len(matches) != 1:
+        return ""
+    target = matches[0]
     if len(target) > 64 or not all(part.isidentifier() for part in target.split(".")):
-        target = "SYMBOL"
+        return ""
     return f" · callers/tests: ctxmap focus {target} --relations"
 
 
@@ -62,13 +89,9 @@ def ranked_lines(lines: list[str], path: str, query: str = "", *, sections=None)
         sections = _sections(lines, path)
     needle = query.strip().casefold()
     scores = bytearray(len(lines))
-    stack = []
     matched = set()
-    for i, line in enumerate(lines):
-        while stack and sections[stack[-1]][0] <= i:
-            stack.pop()
+    for i, line, scope in _scoped_rows(lines, sections):
         if i in sections:
-            stack.append(i)
             scores[i] = max(scores[i], 3)
         elif line.strip():
             scores[i] = max(scores[i], 2 if i == 0 else 1)
@@ -79,8 +102,8 @@ def ranked_lines(lines: list[str], path: str, query: str = "", *, sections=None)
         if named or needle in line.casefold():
             scores[i] = 8 if i in sections else 7
             start, stop = 0, len(lines)
-            if stack:
-                start = stack[-1]
+            if scope is not None:
+                start = scope
                 stop = sections[start][0]
                 matched.add(start)
             for j in range(max(start, i - 2), min(stop, i + 3)):
