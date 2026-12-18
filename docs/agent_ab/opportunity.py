@@ -46,7 +46,7 @@ def long_reads(seq, threshold):
     """Raw reads of long source files as (index, path, source), and how many source reads had no length."""
     hits, unknown = [], 0
     for i, e in enumerate(seq):
-        if e.kind != 'raw_read':
+        if e.kind != 'raw_read' or e.span == -1:
             continue
         for f in e.files:
             if not f.endswith(SOURCE):
@@ -153,6 +153,7 @@ def _selftest():
         assert c['wide_read_before_path_unknown'] == 1, c
         assert classify([Event('raw_read', 0, (big,), span=40)], 300)['short_ranges_only_turns'] == 1
         assert classify([Event('raw_read', 0, (big,), span=None)], 300)['unknown_span_turns'] == 1
+        assert not classify([Event('raw_read', 0, (big,), span=-1)], 300)['long_read_turns']
         assert classify([Event('raw_read', 0, (big,), span=100)], 300, short=120)['short_ranges_only_turns'] == 1
         assert classify([Event('read', 0, (other,))], 300)['read_without_long_raw_turns'] == 1
         c = classify([Event('focus', 0, symbol='Foo.do_work'), Event('search', 1, (d,), pattern='do_work')], 300)

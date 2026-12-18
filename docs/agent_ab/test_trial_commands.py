@@ -85,7 +85,8 @@ bash $D/check`)
                  ('Bash', dict(command='tail -n5 a.py'), 5), ('Bash', dict(command='head --lines=10 a.py'), 10),
                  ('Bash', dict(command="sed '1,3p' a.py"), 0), ('Bash', dict(command='tail -n +40 a.py'), None),
                  ('Bash', dict(command="sed -n -e '1,10p' -e '30,400p' a.py"), 381),
-                 ('Bash', dict(command="sed -n '1,5p;9p' a.py"), 6), ('Bash', dict(command="sed -n '/x/p' a.py"), None)]
+                 ('Bash', dict(command="sed -n '1,5p;9p' a.py"), 6), ('Bash', dict(command="sed -n '/x/p' a.py"), None),
+                 ('Bash', dict(command='head -c 99999 a.py'), None), ('Bash', dict(command='head -n 0 a.py'), -1)]
         for name, args, span in cases:
             [event] = [e for e in events(commands(name, args), '/r', 0) if e.kind == 'raw_read']
             self.assertEqual((event.files, event.span), (('/r/a.py',), span), args)

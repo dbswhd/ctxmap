@@ -14,7 +14,7 @@ class Event:
     pattern: str = ''
     exact_lines: bool = False
     relations: bool = False
-    span: 'int | None' = None  # lines a raw read asked for; 0 means the whole file, None unknown
+    span: 'int | None' = None  # lines a raw read asked for; 0 means the whole file, -1 no lines, None unknown
 
 
 def path_key(cwd, value):
@@ -97,12 +97,16 @@ def _span(argv):
             total += int(m[2] or m[1]) - int(m[1]) + 1
         return total or None
     if cmd in ('head', 'tail', 'Read'):
+        if any(a in ('-c', '--bytes') or a.startswith(('-c', '--bytes=')) for a in args):
+            return None  # byte counts say nothing about lines
         for i, a in enumerate(args):
             value = (args[i + 1] if a in ('-n', '--lines') and i + 1 < len(args) else
                      a[2:] if re.fullmatch(r'-n\+?\d+', a) else a[8:] if a.startswith('--lines=') else
                      a[1:] if cmd != 'Read' and re.fullmatch(r'-\d+', a) else None)
             if value is not None:
-                return int(value) if value.isdigit() else None  # tail -n +N reads to the end
+                if not value.isdigit():
+                    return None  # tail -n +N reads to the end
+                return int(value) or -1  # -1: asked for no lines
         return 0 if cmd == 'Read' else 10
     return None
 
