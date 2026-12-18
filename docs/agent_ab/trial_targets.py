@@ -14,7 +14,7 @@ class Event:
     pattern: str = ''
     exact_lines: bool = False
     relations: bool = False
-    span: int = 0  # lines a raw read asked for; 0 means the whole file or unknown
+    span: 'int | None' = None  # lines a raw read asked for; 0 means the whole file, None unknown
 
 
 def path_key(cwd, value):
@@ -45,7 +45,7 @@ def events(parsed, base, batch):
         if kind in ('cwd', 'cd'):
             cwd = path_key(base if kind == 'cwd' else cwd, argv[-1]) if len(argv) > 1 else None
             continue
-        files, symbol, pattern, exact, span = [], '', '', False, 0
+        files, symbol, pattern, exact, span = [], '', '', False, None
         if kind in ('focus', 'read', 'inspect'):
             args = argv[2:]
             exact = any(a == '--lines' or a.startswith('--lines=') for a in args)
@@ -64,9 +64,10 @@ def events(parsed, base, batch):
             if args:
                 pattern, files = args[0], args[1:]
         elif kind == 'raw_read' and argv:
-            files = positional(argv[1:], {'-n', '-c', '--lines', '--bytes'}
-                               if argv[0] in ('head', 'tail', 'Read') else set())
-            if argv[0] == 'sed':
+            takes = {'head': {'-n', '-c', '--lines', '--bytes'}, 'tail': {'-n', '-c', '--lines', '--bytes'},
+                     'Read': {'-n'}, 'sed': {'-e', '--expression'}}.get(argv[0], set())
+            files = positional(argv[1:], takes)
+            if argv[0] == 'sed' and not _sed_scripts(argv):
                 files = files[1:]
             span = _span(argv)
         keys = tuple(key for f in files if (key := path_key(cwd, f)))
@@ -74,15 +75,36 @@ def events(parsed, base, batch):
                     kind == 'focus' and '--relations' in argv, span)
 
 
+def _sed_scripts(argv):
+    return [v for a, v in zip(argv[1:], argv[2:]) if a in ('-e', '--expression')]
+
+
 def _span(argv):
-    for i, arg in enumerate(argv[1:], 1):
-        if argv[0] == 'sed' and (m := re.fullmatch(r"(\d+)(?:,(\d+))?p", arg)):
-            return int(m[2] or m[1]) - int(m[1]) + 1
-        if argv[0] != 'sed' and arg == '-n' and argv[i + 1:i + 2] and argv[i + 1].isdigit():
-            return int(argv[i + 1])
-        if argv[0] in ('head', 'tail') and re.fullmatch(r'-\d+', arg):
-            return int(arg[1:])
-    return 0
+    """Requested line count: 0 for the whole file, None when the command cannot be read statically."""
+    cmd, args = argv[0], argv[1:]
+    if cmd == 'cat':
+        return 0
+    if cmd == 'sed':
+        quiet = any(a in ('--quiet', '--silent') or re.fullmatch(r'-[a-zA-Z]*n[a-zA-Z]*', a) for a in args)
+        if not quiet:
+            return 0  # without -n sed prints every line
+        scripts = _sed_scripts(argv) or [a for a in args if not a.startswith('-')][:1]
+        total = 0
+        for part in (p.strip() for s in scripts for p in s.split(';') if p.strip()):
+            m = re.fullmatch(r'(\d+)(?:,(\d+))?p', part)
+            if not m:
+                return None
+            total += int(m[2] or m[1]) - int(m[1]) + 1
+        return total or None
+    if cmd in ('head', 'tail', 'Read'):
+        for i, a in enumerate(args):
+            value = (args[i + 1] if a in ('-n', '--lines') and i + 1 < len(args) else
+                     a[2:] if re.fullmatch(r'-n\+?\d+', a) else a[8:] if a.startswith('--lines=') else
+                     a[1:] if cmd != 'Read' and re.fullmatch(r'-\d+', a) else None)
+            if value is not None:
+                return int(value) if value.isdigit() else None  # tail -n +N reads to the end
+        return 0 if cmd == 'Read' else 10
+    return None
 
 
 def same_target(first, later):
