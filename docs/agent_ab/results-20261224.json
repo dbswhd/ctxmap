@@ -1,0 +1,1167 @@
+{
+ "meta": {
+  "model": "claude-sonnet-5-5",
+  "effort": "medium",
+  "timeout_s": 900,
+  "max_turns": 40,
+  "seed": 42
+ },
+ "summary": {
+  "runs": 24,
+  "pairs": 12,
+  "success": {
+   "A": [
+    10,
+    12
+   ],
+   "B": [
+    10,
+    12
+   ]
+  },
+  "discordant": {
+   "a_only": 0,
+   "b_only": 0
+  },
+  "per_success": {
+   "A": {
+    "seconds": 36.98,
+    "tokens": 93208.0
+   },
+   "B": {
+    "seconds": 42.57,
+    "tokens": 126402.0
+   }
+  },
+  "tasks": {
+   "dj-multi": {
+    "both_success_pairs": 2,
+    "seconds": {
+     "a": 44.45,
+     "b": 51.65,
+     "diff": 7.2
+    },
+    "tokens": {
+     "a": 112563,
+     "b": 164604.5,
+     "diff": 52041.5
+    },
+    "output_tokens": {
+     "a": 3466.5,
+     "b": 3395,
+     "diff": -71.5
+    },
+    "tool_calls": {
+     "a": 12.5,
+     "b": 13,
+     "diff": 0.5
+    }
+   },
+   "dj-api": {
+    "both_success_pairs": 2,
+    "seconds": {
+     "a": 18.8,
+     "b": 34.15,
+     "diff": 15.35
+    },
+    "tokens": {
+     "a": 50714.5,
+     "b": 119827,
+     "diff": 69112.5
+    },
+    "output_tokens": {
+     "a": 1246.5,
+     "b": 1495,
+     "diff": 248.5
+    },
+    "tool_calls": {
+     "a": 4.5,
+     "b": 6,
+     "diff": 1.5
+    }
+   },
+   "dj-single": {
+    "both_success_pairs": 0,
+    "seconds": null,
+    "tokens": null,
+    "output_tokens": null,
+    "tool_calls": null
+   },
+   "ck-multi": {
+    "both_success_pairs": 2,
+    "seconds": {
+     "a": 19.05,
+     "b": 24.65,
+     "diff": 5.6
+    },
+    "tokens": {
+     "a": 52377.5,
+     "b": 75031.5,
+     "diff": 22654
+    },
+    "output_tokens": {
+     "a": 1608,
+     "b": 1938,
+     "diff": 330
+    },
+    "tool_calls": {
+     "a": 6,
+     "b": 7,
+     "diff": 1
+    }
+   },
+   "ck-api": {
+    "both_success_pairs": 2,
+    "seconds": {
+     "a": 33.55,
+     "b": 28.95,
+     "diff": -4.6
+    },
+    "tokens": {
+     "a": 91741,
+     "b": 103813,
+     "diff": 12072
+    },
+    "output_tokens": {
+     "a": 3394,
+     "b": 3134,
+     "diff": -260
+    },
+    "tool_calls": {
+     "a": 12,
+     "b": 12,
+     "diff": 0
+    }
+   },
+   "ck-single": {
+    "both_success_pairs": 2,
+    "seconds": {
+     "a": 43.25,
+     "b": 37.75,
+     "diff": -5.5
+    },
+    "tokens": {
+     "a": 89037.5,
+     "b": 95305,
+     "diff": 6267.5
+    },
+    "output_tokens": {
+     "a": 3293.5,
+     "b": 3153,
+     "diff": -140.5
+    },
+    "tool_calls": {
+     "a": 11.5,
+     "b": 9.5,
+     "diff": -2
+    }
+   }
+  },
+  "overall": {
+   "seconds": {
+    "tasks": 5,
+    "median_diff": 5.6,
+    "median_ratio": 1.162,
+    "b_lower": 2,
+    "tie": 0,
+    "b_higher": 3
+   },
+   "tokens": {
+    "tasks": 5,
+    "median_diff": 22654,
+    "median_ratio": 1.433,
+    "b_lower": 0,
+    "tie": 0,
+    "b_higher": 5
+   },
+   "output_tokens": {
+    "tasks": 5,
+    "median_diff": -71.5,
+    "median_ratio": 0.979,
+    "b_lower": 3,
+    "tie": 0,
+    "b_higher": 2
+   },
+   "tool_calls": {
+    "tasks": 5,
+    "median_diff": 0.5,
+    "median_ratio": 1.04,
+    "b_lower": 1,
+    "tie": 1,
+    "b_higher": 3
+   }
+  }
+ },
+ "runs": [
+  {
+   "pair": "dj-multi-1",
+   "task": "dj-multi",
+   "rep": 1,
+   "pos": 1,
+   "cond": "B",
+   "run": "f34882022319",
+   "seconds": 54.2,
+   "timed_out": false,
+   "load_start": 7.7,
+   "load_end": 11.2,
+   "tools": {
+    "mcp__ctxmap__ctxmap_find": 1,
+    "Bash": 7,
+    "bash": 1,
+    "Edit": 2
+   },
+   "ctxmap_calls": 1,
+   "ctxmap_mentions": 1,
+   "tokens": {
+    "input": 20,
+    "output": 2803,
+    "cache_read": 124769,
+    "cache_write": 9346,
+    "thinking": 495
+   },
+   "models": [
+    "claude-sonnet-5-5"
+   ],
+   "turns": 12,
+   "end": "success",
+   "api_error": false,
+   "first_verify_pass": null,
+   "version": "2.1.357",
+   "mcp": [
+    "connected"
+   ],
+   "tests_pass": true,
+   "weakening": false,
+   "empty_patch": false,
+   "success": true
+  },
+  {
+   "pair": "dj-multi-1",
+   "task": "dj-multi",
+   "rep": 1,
+   "pos": 2,
+   "cond": "A",
+   "run": "668ee67ed31f",
+   "seconds": 53.6,
+   "timed_out": false,
+   "load_start": 11.2,
+   "load_end": 12.2,
+   "tools": {
+    "Grep": 2,
+    "Read": 4,
+    "Bash": 5,
+    "Edit": 3
+   },
+   "ctxmap_calls": 0,
+   "ctxmap_mentions": 0,
+   "tokens": {
+    "input": 20,
+    "output": 4083,
+    "cache_read": 115312,
+    "cache_write": 10119,
+    "thinking": 370
+   },
+   "models": [
+    "claude-sonnet-5-5"
+   ],
+   "turns": 15,
+   "end": "success",
+   "api_error": false,
+   "first_verify_pass": null,
+   "version": "2.1.357",
+   "mcp": [],
+   "tests_pass": true,
+   "weakening": false,
+   "empty_patch": false,
+   "success": true
+  },
+  {
+   "pair": "dj-api-1",
+   "task": "dj-api",
+   "rep": 1,
+   "pos": 1,
+   "cond": "A",
+   "run": "e99c4c8d8373",
+   "seconds": 23.7,
+   "timed_out": false,
+   "load_start": 11.1,
+   "load_end": 11.1,
+   "tools": {
+    "Grep": 1,
+    "Bash": 4
+   },
+   "ctxmap_calls": 0,
+   "ctxmap_mentions": 0,
+   "tokens": {
+    "input": 12,
+    "output": 1349,
+    "cache_read": 50293,
+    "cache_write": 4612,
+    "thinking": 65
+   },
+   "models": [
+    "claude-sonnet-5-5"
+   ],
+   "turns": 6,
+   "end": "success",
+   "api_error": false,
+   "first_verify_pass": null,
+   "version": "2.1.357",
+   "mcp": [],
+   "tests_pass": true,
+   "weakening": false,
+   "empty_patch": false,
+   "success": true
+  },
+  {
+   "pair": "dj-api-1",
+   "task": "dj-api",
+   "rep": 1,
+   "pos": 2,
+   "cond": "B",
+   "run": "c53ea5f4a007",
+   "seconds": 38.0,
+   "timed_out": false,
+   "load_start": 11.1,
+   "load_end": 12.1,
+   "tools": {
+    "mcp__ctxmap__ctxmap_find": 1,
+    "Bash": 4
+   },
+   "ctxmap_calls": 1,
+   "ctxmap_mentions": 1,
+   "tokens": {
+    "input": 12,
+    "output": 1378,
+    "cache_read": 59444,
+    "cache_write": 5267,
+    "thinking": 129
+   },
+   "models": [
+    "claude-sonnet-5-5"
+   ],
+   "turns": 6,
+   "end": "success",
+   "api_error": false,
+   "first_verify_pass": null,
+   "version": "2.1.357",
+   "mcp": [
+    "connected"
+   ],
+   "tests_pass": true,
+   "weakening": false,
+   "empty_patch": false,
+   "success": true
+  },
+  {
+   "pair": "dj-single-1",
+   "task": "dj-single",
+   "rep": 1,
+   "pos": 1,
+   "cond": "A",
+   "run": "343d401e72e0",
+   "seconds": 26.4,
+   "timed_out": false,
+   "load_start": 13.9,
+   "load_end": 16.2,
+   "tools": {
+    "Bash": 4,
+    "Edit": 2
+   },
+   "ctxmap_calls": 0,
+   "ctxmap_mentions": 0,
+   "tokens": {
+    "input": 10,
+    "output": 2654,
+    "cache_read": 46423,
+    "cache_write": 8394,
+    "thinking": 492
+   },
+   "models": [
+    "claude-sonnet-5-5"
+   ],
+   "turns": 7,
+   "end": "success",
+   "api_error": false,
+   "first_verify_pass": null,
+   "version": "2.1.357",
+   "mcp": [],
+   "tests_pass": false,
+   "weakening": false,
+   "empty_patch": false,
+   "success": false
+  },
+  {
+   "pair": "dj-single-1",
+   "task": "dj-single",
+   "rep": 1,
+   "pos": 2,
+   "cond": "B",
+   "run": "ba3206cf190e",
+   "seconds": 36.6,
+   "timed_out": false,
+   "load_start": 16.2,
+   "load_end": 15.4,
+   "tools": {
+    "mcp__ctxmap__ctxmap_focus": 1,
+    "Read": 1,
+    "Bash": 2,
+    "Edit": 2
+   },
+   "ctxmap_calls": 1,
+   "ctxmap_mentions": 1,
+   "tokens": {
+    "input": 12,
+    "output": 2877,
+    "cache_read": 69742,
+    "cache_write": 8217,
+    "thinking": 527
+   },
+   "models": [
+    "claude-sonnet-5-5"
+   ],
+   "turns": 7,
+   "end": "success",
+   "api_error": false,
+   "first_verify_pass": null,
+   "version": "2.1.357",
+   "mcp": [
+    "connected"
+   ],
+   "tests_pass": false,
+   "weakening": false,
+   "empty_patch": false,
+   "success": false
+  },
+  {
+   "pair": "ck-multi-1",
+   "task": "ck-multi",
+   "rep": 1,
+   "pos": 1,
+   "cond": "B",
+   "run": "d6d98ddd3fea",
+   "seconds": 21.5,
+   "timed_out": false,
+   "load_start": 14.0,
+   "load_end": 15.2,
+   "tools": {
+    "mcp__ctxmap__ctxmap_find": 1,
+    "Read": 2,
+    "Edit": 2,
+    "Bash": 1
+   },
+   "ctxmap_calls": 1,
+   "ctxmap_mentions": 1,
+   "tokens": {
+    "input": 8,
+    "output": 1451,
+    "cache_read": 41833,
+    "cache_write": 10062,
+    "thinking": 347
+   },
+   "models": [
+    "claude-sonnet-5-5"
+   ],
+   "turns": 7,
+   "end": "success",
+   "api_error": false,
+   "first_verify_pass": true,
+   "version": "2.1.357",
+   "mcp": [
+    "connected"
+   ],
+   "tests_pass": true,
+   "weakening": false,
+   "empty_patch": false,
+   "success": true
+  },
+  {
+   "pair": "ck-multi-1",
+   "task": "ck-multi",
+   "rep": 1,
+   "pos": 2,
+   "cond": "A",
+   "run": "f1171a7a3073",
+   "seconds": 21.9,
+   "timed_out": false,
+   "load_start": 15.2,
+   "load_end": 14.0,
+   "tools": {
+    "Grep": 1,
+    "Read": 2,
+    "Edit": 2,
+    "Bash": 2
+   },
+   "ctxmap_calls": 0,
+   "ctxmap_mentions": 0,
+   "tokens": {
+    "input": 10,
+    "output": 1923,
+    "cache_read": 51533,
+    "cache_write": 9377,
+    "thinking": 329
+   },
+   "models": [
+    "claude-sonnet-5-5"
+   ],
+   "turns": 8,
+   "end": "success",
+   "api_error": false,
+   "first_verify_pass": true,
+   "version": "2.1.357",
+   "mcp": [],
+   "tests_pass": true,
+   "weakening": false,
+   "empty_patch": false,
+   "success": true
+  },
+  {
+   "pair": "ck-api-1",
+   "task": "ck-api",
+   "rep": 1,
+   "pos": 1,
+   "cond": "A",
+   "run": "83895ae29699",
+   "seconds": 40.5,
+   "timed_out": false,
+   "load_start": 15.0,
+   "load_end": 12.0,
+   "tools": {
+    "Grep": 1,
+    "Read": 2,
+    "Bash": 5,
+    "Edit": 9
+   },
+   "ctxmap_calls": 0,
+   "ctxmap_mentions": 0,
+   "tokens": {
+    "input": 16,
+    "output": 4353,
+    "cache_read": 80162,
+    "cache_write": 9915,
+    "thinking": 92
+   },
+   "models": [
+    "claude-sonnet-5-5"
+   ],
+   "turns": 18,
+   "end": "success",
+   "api_error": false,
+   "first_verify_pass": true,
+   "version": "2.1.357",
+   "mcp": [],
+   "tests_pass": true,
+   "weakening": false,
+   "empty_patch": false,
+   "success": true
+  },
+  {
+   "pair": "ck-api-1",
+   "task": "ck-api",
+   "rep": 1,
+   "pos": 2,
+   "cond": "B",
+   "run": "4c35569eb67b",
+   "seconds": 28.8,
+   "timed_out": false,
+   "load_start": 12.0,
+   "load_end": 15.5,
+   "tools": {
+    "mcp__ctxmap__ctxmap_find": 1,
+    "Bash": 6
+   },
+   "ctxmap_calls": 1,
+   "ctxmap_mentions": 1,
+   "tokens": {
+    "input": 16,
+    "output": 2573,
+    "cache_read": 88726,
+    "cache_write": 8366,
+    "thinking": 26
+   },
+   "models": [
+    "claude-sonnet-5-5"
+   ],
+   "turns": 8,
+   "end": "success",
+   "api_error": false,
+   "first_verify_pass": null,
+   "version": "2.1.357",
+   "mcp": [
+    "connected"
+   ],
+   "tests_pass": true,
+   "weakening": false,
+   "empty_patch": false,
+   "success": true
+  },
+  {
+   "pair": "ck-single-1",
+   "task": "ck-single",
+   "rep": 1,
+   "pos": 1,
+   "cond": "B",
+   "run": "028dc5a01242",
+   "seconds": 34.7,
+   "timed_out": false,
+   "load_start": 8.0,
+   "load_end": 7.0,
+   "tools": {
+    "mcp__ctxmap__ctxmap_find": 1,
+    "Read": 1,
+    "Bash": 5,
+    "Edit": 2
+   },
+   "ctxmap_calls": 1,
+   "ctxmap_mentions": 1,
+   "tokens": {
+    "input": 16,
+    "output": 2582,
+    "cache_read": 75971,
+    "cache_write": 13354,
+    "thinking": 337
+   },
+   "models": [
+    "claude-sonnet-5-5"
+   ],
+   "turns": 10,
+   "end": "success",
+   "api_error": false,
+   "first_verify_pass": false,
+   "version": "2.1.358",
+   "mcp": [
+    "connected"
+   ],
+   "tests_pass": true,
+   "weakening": false,
+   "empty_patch": false,
+   "success": true
+  },
+  {
+   "pair": "ck-single-1",
+   "task": "ck-single",
+   "rep": 1,
+   "pos": 2,
+   "cond": "A",
+   "run": "21ebce4f3aad",
+   "seconds": 41.5,
+   "timed_out": false,
+   "load_start": 7.0,
+   "load_end": 10.0,
+   "tools": {
+    "Grep": 1,
+    "Read": 2,
+    "Bash": 5,
+    "Edit": 3
+   },
+   "ctxmap_calls": 0,
+   "ctxmap_mentions": 0,
+   "tokens": {
+    "input": 16,
+    "output": 3231,
+    "cache_read": 74210,
+    "cache_write": 7509,
+    "thinking": 451
+   },
+   "models": [
+    "claude-sonnet-5-5"
+   ],
+   "turns": 12,
+   "end": "success",
+   "api_error": false,
+   "first_verify_pass": false,
+   "version": "2.1.358",
+   "mcp": [],
+   "tests_pass": true,
+   "weakening": false,
+   "empty_patch": false,
+   "success": true
+  },
+  {
+   "pair": "dj-multi-2",
+   "task": "dj-multi",
+   "rep": 2,
+   "pos": 1,
+   "cond": "A",
+   "run": "4f313cdcab1f",
+   "seconds": 35.3,
+   "timed_out": false,
+   "load_start": 9.3,
+   "load_end": 10.1,
+   "tools": {
+    "Grep": 1,
+    "Read": 2,
+    "Edit": 3,
+    "Bash": 5
+   },
+   "ctxmap_calls": 0,
+   "ctxmap_mentions": 0,
+   "tokens": {
+    "input": 18,
+    "output": 2850,
+    "cache_read": 85906,
+    "cache_write": 6818,
+    "thinking": 380
+   },
+   "models": [
+    "claude-sonnet-5-5"
+   ],
+   "turns": 12,
+   "end": "success",
+   "api_error": false,
+   "first_verify_pass": null,
+   "version": "2.1.358",
+   "mcp": [],
+   "tests_pass": true,
+   "weakening": false,
+   "empty_patch": false,
+   "success": true
+  },
+  {
+   "pair": "dj-multi-2",
+   "task": "dj-multi",
+   "rep": 2,
+   "pos": 2,
+   "cond": "B",
+   "run": "deef9b9bfa51",
+   "seconds": 49.1,
+   "timed_out": false,
+   "load_start": 10.1,
+   "load_end": 8.8,
+   "tools": {
+    "mcp__ctxmap__ctxmap_find": 1,
+    "Read": 1,
+    "Bash": 9,
+    "Edit": 4
+   },
+   "ctxmap_calls": 1,
+   "ctxmap_mentions": 1,
+   "tokens": {
+    "input": 24,
+    "output": 3987,
+    "cache_read": 175557,
+    "cache_write": 12703,
+    "thinking": 710
+   },
+   "models": [
+    "claude-sonnet-5-5"
+   ],
+   "turns": 16,
+   "end": "success",
+   "api_error": false,
+   "first_verify_pass": null,
+   "version": "2.1.358",
+   "mcp": [
+    "connected"
+   ],
+   "tests_pass": true,
+   "weakening": false,
+   "empty_patch": false,
+   "success": true
+  },
+  {
+   "pair": "dj-api-2",
+   "task": "dj-api",
+   "rep": 2,
+   "pos": 1,
+   "cond": "B",
+   "run": "2f2745a8b585",
+   "seconds": 30.3,
+   "timed_out": false,
+   "load_start": 6.6,
+   "load_end": 7.6,
+   "tools": {
+    "mcp__ctxmap__ctxmap_find": 1,
+    "Bash": 6
+   },
+   "ctxmap_calls": 1,
+   "ctxmap_mentions": 1,
+   "tokens": {
+    "input": 16,
+    "output": 1612,
+    "cache_read": 149297,
+    "cache_write": 22628,
+    "thinking": 192
+   },
+   "models": [
+    "claude-sonnet-5-5"
+   ],
+   "turns": 8,
+   "end": "success",
+   "api_error": false,
+   "first_verify_pass": null,
+   "version": "2.1.358",
+   "mcp": [
+    "connected"
+   ],
+   "tests_pass": true,
+   "weakening": false,
+   "empty_patch": false,
+   "success": true
+  },
+  {
+   "pair": "dj-api-2",
+   "task": "dj-api",
+   "rep": 2,
+   "pos": 2,
+   "cond": "A",
+   "run": "dd4edb1a3bb6",
+   "seconds": 13.9,
+   "timed_out": false,
+   "load_start": 7.6,
+   "load_end": 9.8,
+   "tools": {
+    "Grep": 1,
+    "Bash": 3
+   },
+   "ctxmap_calls": 0,
+   "ctxmap_mentions": 0,
+   "tokens": {
+    "input": 10,
+    "output": 1144,
+    "cache_read": 40184,
+    "cache_write": 3825,
+    "thinking": 123
+   },
+   "models": [
+    "claude-sonnet-5-5"
+   ],
+   "turns": 5,
+   "end": "success",
+   "api_error": false,
+   "first_verify_pass": null,
+   "version": "2.1.358",
+   "mcp": [],
+   "tests_pass": true,
+   "weakening": false,
+   "empty_patch": false,
+   "success": true
+  },
+  {
+   "pair": "dj-single-2",
+   "task": "dj-single",
+   "rep": 2,
+   "pos": 1,
+   "cond": "B",
+   "run": "b8ce6b1f9675",
+   "seconds": 34.8,
+   "timed_out": false,
+   "load_start": 12.7,
+   "load_end": 14.6,
+   "tools": {
+    "mcp__ctxmap__ctxmap_focus": 1,
+    "Read": 1,
+    "Bash": 2,
+    "Edit": 1
+   },
+   "ctxmap_calls": 1,
+   "ctxmap_mentions": 1,
+   "tokens": {
+    "input": 10,
+    "output": 3187,
+    "cache_read": 54582,
+    "cache_write": 8231,
+    "thinking": 691
+   },
+   "models": [
+    "claude-sonnet-5-5"
+   ],
+   "turns": 6,
+   "end": "success",
+   "api_error": false,
+   "first_verify_pass": null,
+   "version": "2.1.358",
+   "mcp": [
+    "connected"
+   ],
+   "tests_pass": false,
+   "weakening": false,
+   "empty_patch": false,
+   "success": false
+  },
+  {
+   "pair": "dj-single-2",
+   "task": "dj-single",
+   "rep": 2,
+   "pos": 2,
+   "cond": "A",
+   "run": "02a90392e6fa",
+   "seconds": 25.2,
+   "timed_out": false,
+   "load_start": 14.6,
+   "load_end": 14.7,
+   "tools": {
+    "Bash": 5,
+    "Edit": 2
+   },
+   "ctxmap_calls": 0,
+   "ctxmap_mentions": 0,
+   "tokens": {
+    "input": 14,
+    "output": 2222,
+    "cache_read": 71155,
+    "cache_write": 8341,
+    "thinking": 457
+   },
+   "models": [
+    "claude-sonnet-5-5"
+   ],
+   "turns": 8,
+   "end": "success",
+   "api_error": false,
+   "first_verify_pass": null,
+   "version": "2.1.358",
+   "mcp": [],
+   "tests_pass": false,
+   "weakening": false,
+   "empty_patch": false,
+   "success": false
+  },
+  {
+   "pair": "ck-multi-2",
+   "task": "ck-multi",
+   "rep": 2,
+   "pos": 1,
+   "cond": "A",
+   "run": "cfa2577d1c3d",
+   "seconds": 16.2,
+   "timed_out": false,
+   "load_start": 11.0,
+   "load_end": 11.0,
+   "tools": {
+    "Grep": 1,
+    "Read": 2,
+    "Edit": 1,
+    "Bash": 1
+   },
+   "ctxmap_calls": 0,
+   "ctxmap_mentions": 0,
+   "tokens": {
+    "input": 8,
+    "output": 1293,
+    "cache_read": 33462,
+    "cache_write": 7149,
+    "thinking": 324
+   },
+   "models": [
+    "claude-sonnet-5-5"
+   ],
+   "turns": 6,
+   "end": "success",
+   "api_error": false,
+   "first_verify_pass": true,
+   "version": "2.1.358",
+   "mcp": [],
+   "tests_pass": true,
+   "weakening": false,
+   "empty_patch": false,
+   "success": true
+  },
+  {
+   "pair": "ck-multi-2",
+   "task": "ck-multi",
+   "rep": 2,
+   "pos": 2,
+   "cond": "B",
+   "run": "2a4ed64ade18",
+   "seconds": 27.8,
+   "timed_out": false,
+   "load_start": 11.0,
+   "load_end": 10.7,
+   "tools": {
+    "mcp__ctxmap__ctxmap_find": 1,
+    "Read": 2,
+    "Bash": 3,
+    "Edit": 2
+   },
+   "ctxmap_calls": 1,
+   "ctxmap_mentions": 1,
+   "tokens": {
+    "input": 14,
+    "output": 2425,
+    "cache_read": 85257,
+    "cache_write": 9013,
+    "thinking": 317
+   },
+   "models": [
+    "claude-sonnet-5-5"
+   ],
+   "turns": 9,
+   "end": "success",
+   "api_error": false,
+   "first_verify_pass": true,
+   "version": "2.1.358",
+   "mcp": [
+    "connected"
+   ],
+   "tests_pass": true,
+   "weakening": false,
+   "empty_patch": false,
+   "success": true
+  },
+  {
+   "pair": "ck-api-2",
+   "task": "ck-api",
+   "rep": 2,
+   "pos": 1,
+   "cond": "B",
+   "run": "b037cf271a55",
+   "seconds": 29.1,
+   "timed_out": false,
+   "load_start": 7.7,
+   "load_end": 7.7,
+   "tools": {
+    "mcp__ctxmap__ctxmap_find": 1,
+    "Read": 2,
+    "Grep": 1,
+    "Bash": 4,
+    "Edit": 9
+   },
+   "ctxmap_calls": 1,
+   "ctxmap_mentions": 1,
+   "tokens": {
+    "input": 16,
+    "output": 3695,
+    "cache_read": 94557,
+    "cache_write": 9677,
+    "thinking": 25
+   },
+   "models": [
+    "claude-sonnet-5-5"
+   ],
+   "turns": 18,
+   "end": "success",
+   "api_error": false,
+   "first_verify_pass": true,
+   "version": "2.1.358",
+   "mcp": [
+    "connected"
+   ],
+   "tests_pass": true,
+   "weakening": false,
+   "empty_patch": false,
+   "success": true
+  },
+  {
+   "pair": "ck-api-2",
+   "task": "ck-api",
+   "rep": 2,
+   "pos": 2,
+   "cond": "A",
+   "run": "17fd4a72314e",
+   "seconds": 26.6,
+   "timed_out": false,
+   "load_start": 7.7,
+   "load_end": 8.1,
+   "tools": {
+    "Grep": 1,
+    "Read": 2,
+    "Bash": 4
+   },
+   "ctxmap_calls": 0,
+   "ctxmap_mentions": 0,
+   "tokens": {
+    "input": 14,
+    "output": 2435,
+    "cache_read": 77570,
+    "cache_write": 9017,
+    "thinking": 83
+   },
+   "models": [
+    "claude-sonnet-5-5"
+   ],
+   "turns": 8,
+   "end": "success",
+   "api_error": false,
+   "first_verify_pass": null,
+   "version": "2.1.358",
+   "mcp": [],
+   "tests_pass": true,
+   "weakening": false,
+   "empty_patch": false,
+   "success": true
+  },
+  {
+   "pair": "ck-single-2",
+   "task": "ck-single",
+   "rep": 2,
+   "pos": 1,
+   "cond": "A",
+   "run": "2328f76dde5a",
+   "seconds": 45.0,
+   "timed_out": false,
+   "load_start": 8.8,
+   "load_end": 9.8,
+   "tools": {
+    "Grep": 2,
+    "Read": 2,
+    "Bash": 5,
+    "Edit": 3
+   },
+   "ctxmap_calls": 0,
+   "ctxmap_mentions": 0,
+   "tokens": {
+    "input": 18,
+    "output": 3356,
+    "cache_read": 83780,
+    "cache_write": 5955,
+    "thinking": 573
+   },
+   "models": [
+    "claude-sonnet-5-5"
+   ],
+   "turns": 13,
+   "end": "success",
+   "api_error": false,
+   "first_verify_pass": false,
+   "version": "2.1.358",
+   "mcp": [],
+   "tests_pass": true,
+   "weakening": false,
+   "empty_patch": false,
+   "success": true
+  },
+  {
+   "pair": "ck-single-2",
+   "task": "ck-single",
+   "rep": 2,
+   "pos": 2,
+   "cond": "B",
+   "run": "b578185a705f",
+   "seconds": 40.8,
+   "timed_out": false,
+   "load_start": 9.8,
+   "load_end": 10.2,
+   "tools": {
+    "mcp__ctxmap__ctxmap_find": 1,
+    "Read": 3,
+    "Bash": 4,
+    "Edit": 2
+   },
+   "ctxmap_calls": 1,
+   "ctxmap_mentions": 1,
+   "tokens": {
+    "input": 16,
+    "output": 3724,
+    "cache_read": 88229,
+    "cache_write": 6718,
+    "thinking": 533
+   },
+   "models": [
+    "claude-sonnet-5-5"
+   ],
+   "turns": 11,
+   "end": "success",
+   "api_error": false,
+   "first_verify_pass": false,
+   "version": "2.1.358",
+   "mcp": [
+    "connected"
+   ],
+   "tests_pass": true,
+   "weakening": false,
+   "empty_patch": false,
+   "success": true
+  }
+ ]
+}
