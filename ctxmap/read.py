@@ -83,11 +83,65 @@ def focus_hint(sections: dict[int, tuple[int, str]], query: str, *, lines=None) 
     return f" · callers/tests: ctxmap focus {target} --relations"
 
 
+def find_matches(lines, sections, query: str) -> tuple[dict[int, int], bool]:
+    """Matching rows with how many terms hit each, and whether only single words matched."""
+    phrase = query.strip().casefold()
+
+    def hits(terms):
+        found = {}
+        for i, line in enumerate(lines):
+            name = sections[i][1].casefold() if i in sections else ""
+            text = line.casefold()
+            count = sum(term in text or term in name for term in terms)
+            if count:
+                found[i] = count
+        return found
+
+    if not phrase:
+        return {}, False
+    exact = hits([phrase])
+    words = {word for word in re.split(r"[\s|]+", phrase) if word}
+    if exact or words == {phrase}:
+        return exact, False
+    return hits(words), True
+
+
+def match_summary(lines, sections, query: str, *, limit: int = 5) -> tuple[str, str]:
+    """First-line match report as (with locations, count only)."""
+    if not query.strip():
+        return "", ""
+    found, by_word = find_matches(lines, sections, query)
+    if not found:
+        return " · no match", " · no match"
+    kind = "word match" if by_word else "match"
+    count = f" · {len(found)} {kind}{'' if len(found) == 1 else 'es'}"
+    terms = [w for w in re.split(r"[\s|]+", query.casefold()) if w] if by_word else [query.strip().casefold()]
+    places = {}
+    for i, _, scope in _scoped_rows(lines, sections):
+        if i not in found:
+            continue
+        name = sections[scope][1] if scope is not None else ""
+        key = name.casefold()
+        named = i == scope and any(t in (key if "." in t else key.rsplit(".", 1)[-1]) for t in terms)
+        if i == scope and name:
+            place = f"{i+1}-{sections[i][0]} {name}"
+        else:
+            place = f"{i+1} in {name}" if name else str(i+1)
+        # One body hit per declaration is enough to locate it.
+        slot = (scope, i == scope) if name else (i, False)
+        rank = (not named, -found[i], i)
+        if slot not in places or rank < places[slot][0]:
+            places[slot] = (rank, place)
+    ordered = [place for _, place in sorted(places.values())]
+    more = f", +{len(ordered)-limit} more" if len(ordered) > limit else ""
+    return f"{count}: {', '.join(ordered[:limit])}{more}", count
+
+
 def ranked_lines(lines: list[str], path: str, query: str = "", *, sections=None) -> list[int]:
     """Return every zero-based row once, most informative first, stable on ties."""
     if sections is None:
         sections = _sections(lines, path)
-    needle = query.strip().casefold()
+    found, _ = find_matches(lines, sections, query)
     scores = bytearray(len(lines))
     matched = set()
     for i, line, scope in _scoped_rows(lines, sections):
@@ -96,10 +150,7 @@ def ranked_lines(lines: list[str], path: str, query: str = "", *, sections=None)
         elif line.strip():
             scores[i] = max(scores[i], 2 if i == 0 else 1)
 
-        if not needle:
-            continue
-        named = i in sections and needle in sections[i][1].casefold()
-        if named or needle in line.casefold():
+        if i in found:
             scores[i] = 8 if i in sections else 7
             start, stop = 0, len(lines)
             if scope is not None:
@@ -117,4 +168,4 @@ def ranked_lines(lines: list[str], path: str, query: str = "", *, sections=None)
             end = max(end, sections[i][0])
         if i < end:
             scores[i] = max(scores[i], 4)
-    return sorted(range(len(lines)), key=scores.__getitem__, reverse=True)
+    return sorted(range(len(lines)), key=lambda i: (scores[i], found.get(i, 0)), reverse=True)

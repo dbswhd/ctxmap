@@ -238,7 +238,7 @@ def _usage_rows(root_path: Path) -> list[str]:
     s = usage.summary(usage.read(root_path))
     off = " · CTXMAP_NO_LOG set, logging off" if not usage.enabled() else ""
     if not s["runs"]:
-        return [f"usage       0 calls (nothing logged yet - map/focus/find append to .cache/ctxmap/usage.jsonl{off})"]
+        return [f"usage       0 calls (nothing logged yet - map/focus/find/read/inspect append to .cache/ctxmap/usage.jsonl{off})"]
     split = " · ".join(f"{k} {v}" for k, v in sorted(s["sources"].items()))
     out = [
         f"usage       {s['runs']:,} call{'s' if s['runs'] != 1 else ''}"

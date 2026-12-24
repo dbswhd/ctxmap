@@ -113,3 +113,47 @@ def test_read_command_runs_suggested_focus(tmp_path, monkeypatch, capsys, query,
     result = capsys.readouterr().out
     assert f"# {target}  worker.py:" in result
     assert "client.py:" in result
+
+
+def _head(source, query, path="a.py", budget=400):
+    from ctxmap.inspect_output import preview
+    from ctxmap.render import count_tokens
+
+    out = preview(source + "# padding\n" * 900, mode="read", path=path, query=query, budget=budget)
+    assert count_tokens(out) <= budget
+    return out.splitlines()[0]
+
+
+SOURCE = ("def start():\n    return target()\n\ndef target():\n    a = 1\n    return a\n\n"
+          "class Box:\n    def lid(self):\n        return 'red paint'\n")
+
+
+def test_first_line_locates_matches_with_definitions_first():
+    assert " · 2 matches: 4-6 target, 2 in start · " in _head(SOURCE, "target")
+    assert " · 1 match: 4-6 target · " in _head(SOURCE, "def target")
+    assert " · 1 match: 10 in Box.lid · " in _head(SOURCE, "RED paint")
+    assert " · 900 matches: 11, 12, 13, 14, 15, +895 more · " in _head(SOURCE, "padding")
+    # A tight budget keeps the count and drops the places.
+    names = "".join(f"def {'long_name_' * 5}{i}(): pass\n" for i in range(9))
+    assert " · 9 matches · " in _head(names, "long_name", budget=128)
+    assert " · 9 matches · " in _head(names, "long_name", path="deep/" * 18 + "a.py", budget=128)
+
+
+def test_first_line_reports_no_match_only_for_a_query():
+    assert " · no match · " in _head(SOURCE, "absent")
+    assert " · no match · " in _head(SOURCE, "absent missing")
+    assert "match" not in _head(SOURCE, "") and "match" not in _head(SOURCE, "  ")
+
+
+@pytest.mark.parametrize("query", ["target lid", "target|lid", "lid nowhere target"])
+def test_absent_phrase_falls_back_to_words(query):
+    header = _head(SOURCE, query)
+    assert " · 3 word matches: 4-6 target, 9-10 Box.lid, 2 in start · " in header
+
+
+def test_exact_phrase_wins_and_rows_with_more_words_rank_first():
+    lines = ["red", "red paint", "paint"]
+    assert read.find_matches(lines, {}, "red paint") == ({1: 1}, False)
+    lines = ["red", "paint", "paint it red"]
+    assert read.find_matches(lines, {}, "red paint") == ({0: 1, 1: 1, 2: 2}, True)
+    assert read.ranked_lines(lines, "", "red paint")[0] == 2

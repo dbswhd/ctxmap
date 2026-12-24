@@ -8,7 +8,10 @@ The last block covers the other half of `--sessions`: Claude Code's own logs, wh
 say how large each request's context really was.  Fake `~/.claude/projects` trees
 under `tmp_path` stand in for the real ones (an env var points at them).
 """
+import io
 import json
+import subprocess
+from types import SimpleNamespace
 
 
 
@@ -202,3 +205,60 @@ def test_record_survives_an_unwritable_log(indexed, monkeypatch):
 
     monkeypatch.setattr(usage.Path, "mkdir", boom)
     assert usage.record(repo, "map", tokens=10, ms=5) is False   # never raises
+
+
+# --------------------------------------------------------------------------- #
+# read / inspect: logged in the repository around the working directory
+# --------------------------------------------------------------------------- #
+def _git_repo(path):
+    subprocess.run(["git", "init", "-q", str(path)], check=True)
+    (path / "a.py").write_text("def run():\n    return 1\n" + "# padding\n" * 3000, encoding="utf-8")
+    subprocess.run(["git", "-C", str(path), "add", "a.py"], check=True)
+    return path
+
+
+def test_read_and_inspect_are_logged_without_query_or_content(tmp_path, monkeypatch, capsys):
+    repo = _git_repo(tmp_path)
+    (repo / "sub").mkdir()
+    monkeypatch.chdir(repo / "sub")
+    assert cli.main(["read", "../a.py", "--query", "secretword"]) == 0
+    assert cli.main(["read", "../a.py", "--lines", "1:2"]) == 0
+    assert cli.main(["inspect", "../a.py", "--exit-code", "3"]) == 3
+    monkeypatch.setattr("sys.stdin", SimpleNamespace(buffer=io.BytesIO(b"secretword\n")))
+    assert cli.main(["inspect"]) == 0
+    rows = _records(repo)
+    assert [(r["cmd"], r["target"]) for r in rows] == [
+        ("read", "../a.py"), ("read", "../a.py"), ("inspect", "../a.py"), ("inspect", "-")]
+    assert all(r["tokens"] > 0 and r["source"] == "cli" for r in rows)
+    assert "secretword" not in usage.log_path(repo).read_text(encoding="utf-8")
+    status = subprocess.run(["git", "-C", str(repo), "status", "--porcelain"], capture_output=True, text=True)
+    assert status.stdout == "A  a.py\n"
+    capsys.readouterr()
+    assert cli.main(["usage", "--root", str(repo)]) == 0
+    out = " ".join(capsys.readouterr().out.split())
+    assert "read 2 runs" in out and "inspect 2 runs" in out
+
+
+def test_read_logs_nothing_when_disabled_outside_git_or_on_error(tmp_path, monkeypatch, capsys):
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    (plain / "a.py").write_text("x = 1\n", encoding="utf-8")
+    monkeypatch.chdir(plain)
+    assert cli.main(["read", "a.py"]) == 0
+    assert not (plain / ".cache").exists()
+    repo = tmp_path / "repo"
+    monkeypatch.chdir(_git_repo(repo))
+    assert cli.main(["read", "missing.py"]) == 2
+    monkeypatch.setenv("CTXMAP_NO_LOG", "1")
+    assert cli.main(["read", "a.py"]) == 0
+    assert not (repo / ".cache").exists()
+
+
+def test_failed_logging_keeps_output_and_status(tmp_path, monkeypatch, capsysbinary):
+    repo = _git_repo(tmp_path)
+    monkeypatch.chdir(repo)
+    (repo / ".cache").write_text("in the way", encoding="utf-8")
+    assert cli.main(["read", "a.py", "--lines", "1:1"]) == 0
+    assert cli.main(["inspect", "a.py", "--exit-code", "7"]) == 7
+    captured = capsysbinary.readouterr()
+    assert captured.out.startswith(b"def run():\ninspect ") and captured.err == b""

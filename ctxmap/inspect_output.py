@@ -5,9 +5,11 @@ import re
 import shlex
 import sys
 import tempfile
+import time
 from collections import Counter
 from pathlib import Path
 
+from . import store, usage
 from .render import count_tokens
 
 ERROR = re.compile(r"\b(?:error|failed|failure|fatal|panic|exception|traceback|\w+(?:Error|Exception))\b", re.I)
@@ -113,12 +115,15 @@ def _excerpt(text, mode, path, budget, query, exit_code):
     lines = text.split("\n")
     if not text or text.endswith("\n"):
         lines.pop()
-    hint = summary = ""
+    hint = summary = count = ""
     if mode == "read":
-        from .read import _sections, focus_hint, ranked_lines
+        from .read import _sections, focus_hint, match_summary, ranked_lines
         sections = _sections(lines, path)
         order, labels, diagnostics = ranked_lines(lines, path, query, sections=sections), {}, set()
         hint = focus_hint(sections, query, lines=lines)
+        summary, count = match_summary(lines, sections, query)
+        if count_tokens(summary) > budget // 4:
+            summary = count
     else:
         order, labels, diagnostics, summary = inspect_lines(lines)
     if path.startswith("-"):
@@ -128,7 +133,9 @@ def _excerpt(text, mode, path, budget, query, exit_code):
     heading = title + summary
     if summary and count_tokens(heading + recovery) + 32 > budget:
         # Preserve recovery for long paths that fit before summary fields were added.
-        heading = title
+        heading = title + count
+        if count_tokens(heading + recovery) + 32 > budget:
+            heading = title
     header = heading + recovery
     if count_tokens(header) + 32 > budget:
         raise ValueError("budget too small for source reference")
@@ -180,7 +187,22 @@ def _excerpt(text, mode, path, budget, query, exit_code):
         rows.popitem()
 
 
+def _log(args, tokens, started):
+    """Record the run in the repository around the working directory, if there is one."""
+    try:
+        cwd = Path.cwd()
+        root = next((p for p in (cwd, *cwd.parents) if (p / ".git").exists()), None)
+        if root is not None and usage.enabled():
+            store.ignore_index_dir(store.index_dir(root))
+            usage.record(root, args.cmd, target=args.path, tokens=tokens,
+                         ms=(time.perf_counter() - started) * 1000)
+    except (OSError, ValueError):
+        # The answer is already printed; logging must not change the exit status.
+        pass
+
+
 def run(args):
+    started = time.perf_counter()
     status = getattr(args, "exit_code", None)
     try:
         if status is not None and not 0 <= status <= 255:
@@ -201,7 +223,10 @@ def run(args):
             rows = data.split(b"\n")
             if start < 1 or end < start or start > len(rows)-int(data.endswith(b"\n")):
                 raise ValueError("invalid line range")
-            sys.stdout.buffer.write(b"\n".join(rows[start-1:end]) + (b"\n" if end < len(rows) else b""))
+            part = b"\n".join(rows[start-1:end]) + (b"\n" if end < len(rows) else b"")
+            sys.stdout.buffer.write(part)
+            # shortcut: bytes/4, since tokenizing an unbounded range is slow; count properly if --lines cost matters.
+            _log(args, len(part) // 4, started)
             return 0
         path = args.path
         result = _complete(text, args.budget, status)
@@ -212,6 +237,7 @@ def run(args):
                     path = tmp.name
             result = _excerpt(text, args.cmd, path, args.budget, getattr(args, "query", None) or "", status)
         sys.stdout.buffer.write(result.encode("utf-8"))
+        _log(args, count_tokens(result), started)
         return status or 0
     except (OSError, ValueError) as exc:
         print(f"ctxmap {args.cmd}: {exc}", file=sys.stderr)

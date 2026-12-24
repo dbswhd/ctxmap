@@ -101,6 +101,17 @@ def index_dir(root: str | os.PathLike) -> Path:
     return new
 
 
+def ignore_index_dir(path: Path) -> None:
+    """Create the index folder and keep it out of `git status` without editing the repo's own file."""
+    path.mkdir(parents=True, exist_ok=True)
+    ignore = path / ".gitignore"
+    if not ignore.exists():
+        try:
+            ignore.write_text("*\n", encoding="utf-8")
+        except OSError:
+            pass
+
+
 def db_path(root: str | os.PathLike) -> Path:
     return index_dir(root) / "index.db"
 
@@ -116,13 +127,7 @@ def alias_kind_column(conn: sqlite3.Connection) -> bool:
 
 def connect(root: str | os.PathLike, *, path: Path | None = None) -> sqlite3.Connection:
     path = path if path is not None else db_path(root)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    ignore = path.parent / ".gitignore"
-    if not ignore.exists():  # the index stays out of `git status` without editing the repo's own file
-        try:
-            ignore.write_text("*\n", encoding="utf-8")
-        except OSError:
-            pass
+    ignore_index_dir(path.parent)
     conn = sqlite3.connect(path, timeout=10)
     try:
         _init_index(root, conn)

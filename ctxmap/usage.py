@@ -27,7 +27,7 @@ from . import store
 
 LOG_NAME = "usage.jsonl"
 SESSION_NAME = "session"
-CMDS = ("map", "focus", "find")
+CMDS = ("map", "focus", "find", "read", "inspect")
 _OFF = {"1", "true", "yes", "on"}
 
 
