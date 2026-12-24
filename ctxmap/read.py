@@ -106,13 +106,13 @@ def find_matches(lines, sections, query: str) -> tuple[dict[int, int], bool]:
     return hits(words), True
 
 
-def match_summary(lines, sections, query: str, *, limit: int = 5) -> tuple[str, str]:
-    """First-line match report as (with locations, count only)."""
+def match_summary(lines, sections, query: str) -> tuple[str, list[str]]:
+    """First-line match count, and where the matches are, definitions first."""
     if not query.strip():
-        return "", ""
+        return "", []
     found, by_word = find_matches(lines, sections, query)
     if not found:
-        return " · no match", " · no match"
+        return " · no match", []
     kind = "word match" if by_word else "match"
     count = f" · {len(found)} {kind}{'' if len(found) == 1 else 'es'}"
     terms = [w for w in re.split(r"[\s|]+", query.casefold()) if w] if by_word else [query.strip().casefold()]
@@ -132,9 +132,7 @@ def match_summary(lines, sections, query: str, *, limit: int = 5) -> tuple[str, 
         rank = (not named, -found[i], i)
         if slot not in places or rank < places[slot][0]:
             places[slot] = (rank, place)
-    ordered = [place for _, place in sorted(places.values())]
-    more = f", +{len(ordered)-limit} more" if len(ordered) > limit else ""
-    return f"{count}: {', '.join(ordered[:limit])}{more}", count
+    return count, [place for _, place in sorted(places.values())]
 
 
 def ranked_lines(lines: list[str], path: str, query: str = "", *, sections=None) -> list[int]:

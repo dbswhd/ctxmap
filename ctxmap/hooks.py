@@ -548,7 +548,7 @@ def _root_from(data: dict, fallback: str = "") -> Path:
     cand = Path(os.path.expanduser(raw)) if raw else base
     if raw and not cand.is_absolute():
         cand = base / cand
-    top = gitx._run(cand, "rev-parse", "--show-toplevel")
+    top = gitx.toplevel(cand)
     return Path(top) if top else cand
 
 

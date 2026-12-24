@@ -19,6 +19,11 @@ def _run(root: str | Path, *args: str, strip: bool = True, allow_difference: boo
         return ""
 
 
+def toplevel(path: str | Path) -> str:
+    """Root of the working tree around `path`, or "" outside one."""
+    return _run(path, "rev-parse", "--show-toplevel")
+
+
 def head(root: str | Path) -> tuple[str, str]:
     line = _run(root, "log", "-1", "--format=%h%x1f%ad%x1f%s", "--date=short")
     parts = line.split("\x1f")

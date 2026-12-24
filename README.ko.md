@@ -320,7 +320,7 @@ HTTP로는 네 개만 연다.
 
 ## 사용 기록 — `.cache/ctxmap/usage.jsonl`과 `stats`
 
-`map`·`focus`·`find`·`read`·`inspect`는 실행될 때마다 `.cache/ctxmap/usage.jsonl`에 한 줄을 덧붙인다. `read`와 `inspect`는 현재 폴더가 속한 Git 저장소에 경로만 남기고 검색어와 내용은 적지 않으며, 저장소 밖에서는 기록하지 않는다. `--lines`의 토큰은 바이트 수를 4로 나눈 추정치다. CLI든 MCP든 같은 자리에 쌓이고 `source`로 구분한다.
+`map`·`focus`·`find`·`read`·`inspect`는 실행될 때마다 `.cache/ctxmap/usage.jsonl`에 한 줄을 덧붙인다. `read`와 `inspect`는 현재 폴더가 속한 Git 저장소에 경로만 남기고 검색어와 내용은 적지 않으며, 저장소 밖에서는 기록하지 않는다. 하위 폴더에서 `--root` 없이 `usage`를 실행하면 저장소 루트의 기록도 합친다. `--lines`의 토큰은 바이트 수를 4로 나눈 추정치다. CLI든 MCP든 같은 자리에 쌓이고 `source`로 구분한다.
 
 ```json
 {"ts": "2026-12-11T20:33:00+09:00", "cmd": "find", "target": "handle", "tokens": 979, "ms": 180, "source": "cli"}

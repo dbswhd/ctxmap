@@ -262,3 +262,48 @@ def test_failed_logging_keeps_output_and_status(tmp_path, monkeypatch, capsysbin
     assert cli.main(["inspect", "a.py", "--exit-code", "7"]) == 7
     captured = capsysbinary.readouterr()
     assert captured.out.startswith(b"def run():\ninspect ") and captured.err == b""
+
+
+def test_read_never_moves_an_older_index_folder(tmp_path, monkeypatch, capsys):
+    repo = _git_repo(tmp_path)
+    (repo / ".ctxmap").mkdir()
+    (repo / ".ctxmap" / "file").write_text("kept\n", encoding="utf-8")
+    monkeypatch.chdir(repo)
+    assert cli.main(["read", ".ctxmap/file"]) == 0
+    assert (repo / ".ctxmap" / "file").exists() and not (repo / ".cache").exists()
+
+
+def test_unexpected_logging_errors_and_invalid_git_files_are_harmless(tmp_path, monkeypatch, capsys):
+    repo = _git_repo(tmp_path / "repo")
+    monkeypatch.chdir(repo)
+    assert usage.write_session(repo, "s")
+    usage.session_path(repo).write_text("[" * 100000 + "]" * 100000, encoding="utf-8")
+    assert cli.main(["inspect", "a.py", "--exit-code", "43"]) == 43
+    assert capsys.readouterr().err == ""
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    (broken / ".git").touch()
+    (broken / "a.txt").write_text("hi\n", encoding="utf-8")
+    monkeypatch.chdir(broken)
+    assert cli.main(["inspect", "a.txt"]) == 0
+    assert not (broken / ".cache").exists()
+
+
+def test_usage_from_a_subdirectory_includes_the_repository_log(tmp_path, monkeypatch, capsys):
+    repo = _git_repo(tmp_path)
+    (repo / "sub").mkdir()
+    monkeypatch.chdir(repo / "sub")
+    assert cli.main(["read", "../a.py"]) == 0
+    usage.record(".", "focus", target="run", tokens=5)
+    capsys.readouterr()
+    assert cli.main(["usage", "--json"]) == 0
+    by_cmd = json.loads(capsys.readouterr().out)["usage"]["by_cmd"]
+    assert by_cmd["read"]["runs"] == by_cmd["focus"]["runs"] == 1
+    assert usage.write_session(repo, "s-top")
+    assert cli.main(["read", "../a.py"]) == 0
+    capsys.readouterr()
+    assert cli.main(["usage", "--json", "--current"]) == 0
+    assert json.loads(capsys.readouterr().out)["sessions"]["calls"] == 1
+    # An explicit root reports only that folder.
+    assert cli.main(["usage", "--json", "--root", str(repo / "sub")]) == 0
+    assert json.loads(capsys.readouterr().out)["usage"]["by_cmd"]["read"]["runs"] == 0

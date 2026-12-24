@@ -12,7 +12,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from . import find, handoff, hooks, query, render, store, usage
+from . import find, gitx, handoff, hooks, query, render, store, usage
 
 
 def _open(root: str, full: bool = False, session: store.UpdateSession | None = None):
@@ -227,15 +227,28 @@ def cmd_stats(args) -> int:
     for kind, n in conn.execute("SELECT kind, COUNT(*) FROM edges GROUP BY kind ORDER BY 2 DESC"):
         rows.append(f"  {kind:<10}{n}")
     rows.append(f"check       {check['total_ms']:.1f} ms (changed {check['changed']})")
-    rows.extend(_usage_rows(root_path))
+    rows.extend(_usage_rows(_usage_records(_usage_roots(args.root))))
     print("\n".join(rows))
     conn.close()
     return 0
 
 
-def _usage_rows(root_path: Path) -> list[str]:
+def _usage_roots(root: str) -> list[Path]:
+    """`root`, and by default the repository top, where `read`/`inspect` log from any subfolder."""
+    base = Path(root).resolve()
+    top = gitx.toplevel(base) if root == "." else ""
+    return list(dict.fromkeys([base, Path(top).resolve()] if top else [base]))
+
+
+def _usage_records(roots: list[Path]) -> list[dict]:
+    if len(roots) == 1:
+        return usage.read(roots[0])
+    return sorted((row for root in roots for row in usage.read(root)), key=lambda r: str(r.get("ts") or ""))
+
+
+def _usage_rows(records: list[dict]) -> list[str]:
     """The `usage` block of `stats`: how often, how big, how slow."""
-    s = usage.summary(usage.read(root_path))
+    s = usage.summary(records)
     off = " · CTXMAP_NO_LOG set, logging off" if not usage.enabled() else ""
     if not s["runs"]:
         return [f"usage       0 calls (nothing logged yet - map/focus/find/read/inspect append to .cache/ctxmap/usage.jsonl{off})"]
@@ -294,16 +307,16 @@ def _big(n: int) -> str:
 
 
 def cmd_usage(args) -> int:
-    root_path = Path(args.root).resolve()
-    rows = usage.read(root_path)
-    current = usage.read_session(root_path).get("id", "")
+    roots = _usage_roots(args.root)
+    rows = _usage_records(roots)
+    current = next(filter(None, (usage.read_session(root).get("id") for root in roots)), "")
     if args.current and not current:
         print("ctxmap usage: no session recorded in .cache/ctxmap/session", file=sys.stderr)
     report = usage.sessions(rows, current if args.current else "")
     if args.json:
         print(json.dumps({"usage": usage.summary(rows), "sessions": report}, ensure_ascii=False, indent=2))
         return 0
-    lines = _usage_rows(root_path)
+    lines = _usage_rows(rows)
     lines.extend(_session_rows(report, current if args.current else "", args.sessions))
     print("\n".join(lines))
     return 0

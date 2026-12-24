@@ -133,10 +133,17 @@ def test_first_line_locates_matches_with_definitions_first():
     assert " · 1 match: 4-6 target · " in _head(SOURCE, "def target")
     assert " · 1 match: 10 in Box.lid · " in _head(SOURCE, "RED paint")
     assert " · 900 matches: 11, 12, 13, 14, 15, +895 more · " in _head(SOURCE, "padding")
-    # A tight budget keeps the count and drops the places.
+    # A tight budget drops places one by one.
     names = "".join(f"def {'long_name_' * 5}{i}(): pass\n" for i in range(9))
-    assert " · 9 matches · " in _head(names, "long_name", budget=128)
-    assert " · 9 matches · " in _head(names, "long_name", path="deep/" * 18 + "a.py", budget=128)
+    assert " · 9 matches: 1-1 long_name_" in _head(names, "long_name", budget=128)
+
+
+def test_tight_budget_keeps_a_fitting_definition_and_the_outcome():
+    calls = "".join(f"def caller{i}(): return Needle()\n" for i in range(1, 7)) + "def Needle(): return 1\n"
+    assert " · 7 matches: 7-7 Needle, " in _head(calls, "Needle", budget=128)
+    long_path = "ab-" * 75 + ".py"
+    assert " · no match · " in _head(calls, "missing", path=long_path, budget=128)
+    assert " · 7 matches · " in _head(calls, "Needle", path=long_path, budget=128)
 
 
 def test_first_line_reports_no_match_only_for_a_query():

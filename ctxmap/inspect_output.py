@@ -9,7 +9,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from . import store, usage
+from . import gitx, store, usage
 from .render import count_tokens
 
 ERROR = re.compile(r"\b(?:error|failed|failure|fatal|panic|exception|traceback|\w+(?:Error|Exception))\b", re.I)
@@ -116,28 +116,33 @@ def _excerpt(text, mode, path, budget, query, exit_code):
     if not text or text.endswith("\n"):
         lines.pop()
     hint = summary = count = ""
+    places = []
     if mode == "read":
         from .read import _sections, focus_hint, match_summary, ranked_lines
         sections = _sections(lines, path)
         order, labels, diagnostics = ranked_lines(lines, path, query, sections=sections), {}, set()
         hint = focus_hint(sections, query, lines=lines)
-        summary, count = match_summary(lines, sections, query)
-        if count_tokens(summary) > budget // 4:
-            summary = count
+        count, places = match_summary(lines, sections, query)
     else:
         order, labels, diagnostics, summary = inspect_lines(lines)
     if path.startswith("-"):
         path = "./" + path
     title = f"{mode}{status} · {len(lines)} lines"
     recovery = f" · full: ctxmap read {shlex.quote(path)} --lines 1:{len(lines)}"
-    heading = title + summary
+    # The match outcome is short enough for the 32 tokens reserved below, so it always stays.
+    heading = title + count + summary
     if summary and count_tokens(heading + recovery) + 32 > budget:
         # Preserve recovery for long paths that fit before summary fields were added.
-        heading = title + count
-        if count_tokens(heading + recovery) + 32 > budget:
-            heading = title
+        heading = title
+    for shown in range(min(5, len(places)), 0, -1):
+        more = f", +{len(places)-shown} more" if len(places) > shown else ""
+        located = f"{count}: {', '.join(places[:shown])}{more}"
+        if (count_tokens(title + located + recovery) + 32 <= budget
+                and (shown == 1 or count_tokens(located) <= budget // 4)):
+            heading = title + located
+            break
     header = heading + recovery
-    if count_tokens(header) + 32 > budget:
+    if count_tokens(title + recovery) + 32 > budget:
         raise ValueError("budget too small for source reference")
     rows = {}
     partial = set()
@@ -190,13 +195,17 @@ def _excerpt(text, mode, path, budget, query, exit_code):
 def _log(args, tokens, started):
     """Record the run in the repository around the working directory, if there is one."""
     try:
-        cwd = Path.cwd()
-        root = next((p for p in (cwd, *cwd.parents) if (p / ".git").exists()), None)
-        if root is not None and usage.enabled():
-            store.ignore_index_dir(store.index_dir(root))
-            usage.record(root, args.cmd, target=args.path, tokens=tokens,
-                         ms=(time.perf_counter() - started) * 1000)
-    except (OSError, ValueError):
+        ms = (time.perf_counter() - started) * 1000
+        top = gitx.toplevel(".") if usage.enabled() else ""
+        if not top:
+            return
+        folder = Path(top, store.INDEX_DIR)
+        # Reading a file must not move an older `.ctxmap`; the next map/focus does that.
+        if not folder.exists() and Path(top, store.OLD_INDEX_DIR).exists():
+            return
+        store.ignore_index_dir(folder)
+        usage.record(top, args.cmd, target=args.path, tokens=tokens, ms=ms)
+    except Exception:
         # The answer is already printed; logging must not change the exit status.
         pass
 
