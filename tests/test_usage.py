@@ -304,6 +304,23 @@ def test_usage_from_a_subdirectory_includes_the_repository_log(tmp_path, monkeyp
     capsys.readouterr()
     assert cli.main(["usage", "--json", "--current"]) == 0
     assert json.loads(capsys.readouterr().out)["sessions"]["calls"] == 1
-    # An explicit root reports only that folder.
-    assert cli.main(["usage", "--json", "--root", str(repo / "sub")]) == 0
-    assert json.loads(capsys.readouterr().out)["usage"]["by_cmd"]["read"]["runs"] == 0
+    # A stale session file in the subfolder does not hide the repository's session.
+    assert usage.write_session(repo / "sub", "s-stale")
+    assert cli.main(["usage", "--json", "--current"]) == 0
+    assert json.loads(capsys.readouterr().out)["sessions"]["calls"] == 1
+    assert cli.main(["stats"]) == 0
+    assert "read 2 runs" in " ".join(capsys.readouterr().out.split())
+    # An explicit root reports only that folder, however it is spelled.
+    for root in (".", "./", str(repo / "sub")):
+        assert cli.main(["usage", "--json", "--root", root]) == 0
+        assert json.loads(capsys.readouterr().out)["usage"]["by_cmd"]["read"]["runs"] == 0
+        assert cli.main(["stats", "--root", root]) == 0
+        assert "read 0 inspect 0" in " ".join(capsys.readouterr().out.split())
+
+
+def test_repository_name_ending_in_a_space_keeps_its_own_log(tmp_path, monkeypatch, capsys):
+    repo = _git_repo(tmp_path / "space ")
+    monkeypatch.chdir(repo)
+    assert cli.main(["read", "a.py"]) == 0
+    assert [r["cmd"] for r in _records(repo)] == ["read"]
+    assert not (tmp_path / "space").exists()

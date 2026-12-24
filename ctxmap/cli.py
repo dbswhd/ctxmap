@@ -234,9 +234,9 @@ def cmd_stats(args) -> int:
 
 
 def _usage_roots(root: str) -> list[Path]:
-    """`root`, and by default the repository top, where `read`/`inspect` log from any subfolder."""
+    """Only `root` when given; otherwise this folder and the repository top, where `read`/`inspect` log."""
     base = Path(root).resolve()
-    top = gitx.toplevel(base) if root == "." else ""
+    top = gitx.toplevel(base) if not root else ""
     return list(dict.fromkeys([base, Path(top).resolve()] if top else [base]))
 
 
@@ -309,7 +309,8 @@ def _big(n: int) -> str:
 def cmd_usage(args) -> int:
     roots = _usage_roots(args.root)
     rows = _usage_records(roots)
-    current = next(filter(None, (usage.read_session(root).get("id") for root in roots)), "")
+    # The SessionStart hook writes at the repository top, so a subfolder's file is only a fallback.
+    current = next(filter(None, (usage.read_session(root).get("id") for root in reversed(roots))), "")
     if args.current and not current:
         print("ctxmap usage: no session recorded in .cache/ctxmap/session", file=sys.stderr)
     report = usage.sessions(rows, current if args.current else "")
@@ -401,10 +402,14 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="ctxmap", description="Token-budgeted code context packer for AI agents.")
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--root", default=".", help="repository root (default: .)")
-    common.add_argument("--full", action="store_true", help="rebuild the index from scratch")
-    common.add_argument("--json", action="store_true", help="machine-readable output")
+    def shared(root: str) -> argparse.ArgumentParser:
+        flags = argparse.ArgumentParser(add_help=False)
+        flags.add_argument("--root", default=root, help="repository root (default: .)")
+        flags.add_argument("--full", action="store_true", help="rebuild the index from scratch")
+        flags.add_argument("--json", action="store_true", help="machine-readable output")
+        return flags
+
+    common = shared(".")
 
     from .inspect_output import run
     for name, help_text in (("read", "structure-aware UTF-8 file preview"),
@@ -448,11 +453,11 @@ def build_parser() -> argparse.ArgumentParser:
                     help="search backend (default: rg if installed, then git grep, then python)")
     fd.set_defaults(func=cmd_find)
 
-    s = sub.add_parser("stats", parents=[common], help="index counters")
+    s = sub.add_parser("stats", parents=[shared("")], help="index counters")
     s.set_defaults(func=cmd_stats)
 
     us = sub.add_parser("usage", help="tokens and milliseconds spent, grouped by agent session")
-    us.add_argument("--root", default=".", help="repository root (default: .)")
+    us.add_argument("--root", default="", help="repository root (default: . plus the repository top)")
     us.add_argument("--json", action="store_true", help="machine-readable output")
     us.add_argument("--sessions", action="store_true", help="one line per session, not just the latest")
     us.add_argument("--current", action="store_true", help="only the session in .cache/ctxmap/session")

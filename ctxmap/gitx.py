@@ -21,7 +21,9 @@ def _run(root: str | Path, *args: str, strip: bool = True, allow_difference: boo
 
 def toplevel(path: str | Path) -> str:
     """Root of the working tree around `path`, or "" outside one."""
-    return _run(path, "rev-parse", "--show-toplevel")
+    top = _run(path, "rev-parse", "--show-toplevel", strip=False).removesuffix("\n")
+    # Folder names may end in spaces; an undecodable one must not name some other folder.
+    return top if top and Path(top).is_dir() else ""
 
 
 def head(root: str | Path) -> tuple[str, str]:
